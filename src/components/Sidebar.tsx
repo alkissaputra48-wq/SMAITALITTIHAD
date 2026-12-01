@@ -11,7 +11,7 @@ import {
   Server,
   ShieldCheck,
   X,
-  Sparkles,
+  HardDrive,
 } from 'lucide-react';
 
 interface SidebarProps {
@@ -21,6 +21,7 @@ interface SidebarProps {
   isMobileOpen: boolean;
   onCloseMobile: () => void;
   totalAlpaToday: number;
+  isDriveConnected?: boolean;
 }
 
 export function Sidebar({
@@ -30,6 +31,7 @@ export function Sidebar({
   isMobileOpen,
   onCloseMobile,
   totalAlpaToday,
+  isDriveConnected = false,
 }: SidebarProps) {
   const navItems = [
     {
@@ -55,6 +57,12 @@ export function Sidebar({
       label: 'Rekap Bulanan (PDF/XLS)',
       icon: <FileSpreadsheet className="w-4 h-4 text-amber-500" />,
       badge: undefined,
+    },
+    {
+      id: 'drive',
+      label: 'Arsip Google Drive',
+      icon: <HardDrive className="w-4 h-4 text-blue-400" />,
+      badge: isDriveConnected ? 'Aktif' : undefined,
     },
     {
       id: 'siswa',
@@ -159,6 +167,8 @@ export function Sidebar({
                       className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
                         item.badge === 'Live'
                           ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/40'
+                          : item.badge === 'Aktif'
+                          ? 'bg-blue-500/20 text-blue-300 border border-blue-500/40'
                           : 'bg-rose-500/20 text-rose-400 border border-rose-500/40 animate-pulse'
                       }`}
                     >

@@ -3,6 +3,7 @@ import { Student, AttendanceRecord, AttendanceCategory, LetterheadConfig, Export
 import { ExportService } from '../../services/exportService';
 import { LetterheadEditorModal } from './LetterheadEditorModal';
 import { StudentAnnualRecapModal } from './StudentAnnualRecapModal';
+import { GoogleDriveService } from '../../services/googleDriveService';
 import {
   FileSpreadsheet,
   FileText,
@@ -15,6 +16,8 @@ import {
   TrendingUp,
   Settings2,
   ExternalLink,
+  HardDrive,
+  CheckCircle2,
 } from 'lucide-react';
 
 interface MonthlyRecapMatrixProps {
@@ -23,6 +26,8 @@ interface MonthlyRecapMatrixProps {
   categories: AttendanceCategory[];
   letterhead: LetterheadConfig;
   onUpdateLetterhead: (letterhead: LetterheadConfig) => void;
+  driveAccessToken?: string | null;
+  onOpenDriveTab?: () => void;
 }
 
 export function MonthlyRecapMatrix({
@@ -31,6 +36,8 @@ export function MonthlyRecapMatrix({
   categories,
   letterhead,
   onUpdateLetterhead,
+  driveAccessToken,
+  onOpenDriveTab,
 }: MonthlyRecapMatrixProps) {
   const now = new Date();
   const [selectedYear, setSelectedYear] = useState<number>(now.getFullYear());
@@ -38,9 +45,11 @@ export function MonthlyRecapMatrix({
   const [selectedClass, setSelectedClass] = useState<string>('all');
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
 
-  // Modal states
+  // Modal & Drive upload states
   const [isLetterheadModalOpen, setIsLetterheadModalOpen] = useState(false);
   const [selectedStudentForYear, setSelectedStudentForYear] = useState<Student | null>(null);
+  const [isSavingDrive, setIsSavingDrive] = useState(false);
+  const [driveSaveStatus, setDriveSaveStatus] = useState<string | null>(null);
 
   // Custom export options state
   const [exportOptions, setExportOptions] = useState<ExportCustomOptions>({
@@ -174,6 +183,41 @@ export function MonthlyRecapMatrix({
     );
   };
 
+  const handleSavePdfToDrive = async () => {
+    if (!driveAccessToken) {
+      if (onOpenDriveTab) onOpenDriveTab();
+      return;
+    }
+    setIsSavingDrive(true);
+    setDriveSaveStatus(null);
+    try {
+      const folder = await GoogleDriveService.ensureSchoolFolder(driveAccessToken);
+      const { blob, fileName } = ExportService.createMonthlyRecapPdfBlob(
+        students,
+        records,
+        selectedYear,
+        selectedMonth,
+        selectedClass === 'all' ? 'Semua Kelas' : selectedClass,
+        selectedCategory === 'all' ? 'Semua Sesi' : categories.find(c => c.id === selectedCategory)?.name,
+        letterhead,
+        exportOptions
+      );
+      await GoogleDriveService.uploadFile(driveAccessToken, {
+        fileName,
+        mimeType: 'application/pdf',
+        blob,
+        parentFolderId: folder.id,
+      });
+      setDriveSaveStatus(`Laporan "${fileName}" berhasil diarsipkan ke Google Drive.`);
+    } catch (err) {
+      setDriveSaveStatus(
+        err instanceof Error ? err.message : 'Gagal menyimpan laporan ke Google Drive.'
+      );
+    } finally {
+      setIsSavingDrive(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
       {/* Header & Export Action Buttons */}
@@ -192,7 +236,7 @@ export function MonthlyRecapMatrix({
           {/* Edit Kop & Logo Button */}
           <button
             onClick={() => setIsLetterheadModalOpen(true)}
-            className="flex items-center gap-1.5 px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold text-xs rounded-xl transition"
+            className="flex items-center gap-1.5 px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold text-xs rounded-xl transition cursor-pointer"
             title="Edit Kop Surat, Logo & Kolom Export"
           >
             <Settings2 className="w-4 h-4 text-emerald-700" />
@@ -201,7 +245,7 @@ export function MonthlyRecapMatrix({
 
           <button
             onClick={handleExportExcel}
-            className="flex items-center gap-1.5 px-4 py-2 bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-xs rounded-xl shadow-sm transition active:scale-95"
+            className="flex items-center gap-1.5 px-4 py-2 bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-xs rounded-xl shadow-sm transition active:scale-95 cursor-pointer"
           >
             <FileSpreadsheet className="w-4 h-4 text-emerald-200" />
             <span>Export Excel (.XLSX)</span>
@@ -209,21 +253,42 @@ export function MonthlyRecapMatrix({
 
           <button
             onClick={handleExportPdf}
-            className="flex items-center gap-1.5 px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs rounded-xl shadow-sm transition active:scale-95"
+            className="flex items-center gap-1.5 px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs rounded-xl shadow-sm transition active:scale-95 cursor-pointer"
           >
             <FileText className="w-4 h-4 text-amber-300" />
             <span>Export PDF Kop Resmi</span>
           </button>
 
           <button
+            onClick={handleSavePdfToDrive}
+            disabled={isSavingDrive}
+            className="flex items-center gap-1.5 px-3.5 py-2 bg-blue-50 hover:bg-blue-100 text-blue-800 border border-blue-200 font-bold text-xs rounded-xl transition cursor-pointer disabled:opacity-50"
+            title={
+              driveAccessToken
+                ? 'Simpan PDF rekap bulan ini langsung ke Google Drive'
+                : 'Hubungkan Google Drive untuk menyimpan laporan'
+            }
+          >
+            <HardDrive className="w-4 h-4 text-blue-600" />
+            <span>{isSavingDrive ? 'Menyimpan...' : 'Simpan ke Drive'}</span>
+          </button>
+
+          <button
             onClick={() => window.print()}
-            className="flex items-center gap-1.5 px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold text-xs rounded-xl transition"
+            className="flex items-center gap-1.5 px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold text-xs rounded-xl transition cursor-pointer"
           >
             <Printer className="w-4 h-4 text-slate-600" />
             <span>Print</span>
           </button>
         </div>
       </div>
+
+      {driveSaveStatus && (
+        <div className="p-3.5 rounded-2xl bg-blue-50 border border-blue-200 text-blue-900 text-xs font-semibold flex items-center gap-2">
+          <CheckCircle2 className="w-4 h-4 text-blue-600 flex-shrink-0" />
+          <span>{driveSaveStatus}</span>
+        </div>
+      )}
 
       {/* Filter Selector Bar */}
       <div className="bg-white p-4 rounded-2xl border border-slate-200/80 shadow-sm grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-center">

@@ -19,7 +19,13 @@ import { StorageService } from './services/storage';
 import { ApiSyncService } from './services/apiSyncService';
 import { soundFx } from './services/audioService';
 import { FirestoreService } from './services/firestoreService';
-import { testFirestoreConnection } from './lib/firebase';
+import {
+  testFirestoreConnection,
+  initDriveAuth,
+  googleSignInForDrive,
+  logoutDriveAuth,
+} from './lib/firebase';
+import type { User as FirebaseUser } from 'firebase/auth';
 
 import { Navbar } from './components/Navbar';
 import { Sidebar } from './components/Sidebar';
@@ -28,6 +34,7 @@ import { QrScannerView } from './components/Scanner/QrScannerView';
 import { AttendanceTable } from './components/Attendance/AttendanceTable';
 import { ManualAttendanceModal } from './components/Attendance/ManualAttendanceModal';
 import { MonthlyRecapMatrix } from './components/Recap/MonthlyRecapMatrix';
+import { GoogleDriveView } from './components/Drive/GoogleDriveView';
 import { StudentList } from './components/Students/StudentList';
 import { CategoryManager } from './components/Categories/CategoryManager';
 import { ParentNotificationCenter } from './components/Notifications/ParentNotificationCenter';
@@ -54,8 +61,49 @@ export default function App() {
   const [isManualModalOpen, setIsManualModalOpen] = useState<boolean>(false);
   const [selectedClassFilter, setSelectedClassFilter] = useState<string>('all');
 
+  // Google Drive OAuth States (in-memory access token only)
+  const [driveUser, setDriveUser] = useState<FirebaseUser | null>(null);
+  const [driveAccessToken, setDriveAccessToken] = useState<string | null>(null);
+  const [isDriveLoggingIn, setIsDriveLoggingIn] = useState<boolean>(false);
+
   // Today string YYYY-MM-DD
   const todayStr = new Date().toISOString().split('T')[0];
+
+  // Google Drive Auth state listener
+  useEffect(() => {
+    const unsubDriveAuth = initDriveAuth(
+      (user, token) => {
+        setDriveUser(user);
+        setDriveAccessToken(token);
+      },
+      () => {
+        setDriveUser(null);
+        setDriveAccessToken(null);
+      }
+    );
+    return () => unsubDriveAuth();
+  }, []);
+
+  const handleDriveSignIn = useCallback(async () => {
+    setIsDriveLoggingIn(true);
+    try {
+      const result = await googleSignInForDrive();
+      if (result) {
+        setDriveUser(result.user);
+        setDriveAccessToken(result.accessToken);
+      }
+    } catch (err) {
+      console.error('Google Drive login failed:', err);
+    } finally {
+      setIsDriveLoggingIn(false);
+    }
+  }, []);
+
+  const handleDriveSignOut = useCallback(async () => {
+    await logoutDriveAuth();
+    setDriveUser(null);
+    setDriveAccessToken(null);
+  }, []);
 
   // Real-time Firestore sync & initial setup
   useEffect(() => {
@@ -340,6 +388,7 @@ export default function App() {
           isMobileOpen={isMobileSidebarOpen}
           onCloseMobile={() => setIsMobileSidebarOpen(false)}
           totalAlpaToday={totalAlpaToday}
+          isDriveConnected={Boolean(driveAccessToken)}
         />
 
         {/* Main Content Area */}
@@ -395,6 +444,22 @@ export default function App() {
               categories={categories}
               letterhead={letterhead}
               onUpdateLetterhead={handleUpdateLetterhead}
+              driveAccessToken={driveAccessToken}
+              onOpenDriveTab={() => setCurrentTab('drive')}
+            />
+          )}
+
+          {currentTab === 'drive' && (
+            <GoogleDriveView
+              driveUser={driveUser}
+              accessToken={driveAccessToken}
+              isLoggingIn={isDriveLoggingIn}
+              onSignIn={handleDriveSignIn}
+              onSignOut={handleDriveSignOut}
+              students={students}
+              records={attendanceRecords}
+              categories={categories}
+              letterhead={letterhead}
             />
           )}
 

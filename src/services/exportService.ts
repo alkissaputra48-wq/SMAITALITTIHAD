@@ -39,17 +39,17 @@ export const ExportService = {
   },
 
   /**
-   * Export Monthly Attendance Matrix (Dates 1-31 x Students) to Excel
+   * Generate Monthly Attendance Matrix (Dates 1-31 x Students) Excel Blob
    */
-  exportMonthlyMatrixToExcel(
+  createMonthlyMatrixExcelBlob(
     students: Student[],
     records: AttendanceRecord[],
     year: number,
     month: number,
     className?: string,
-    categoryName?: string,
+    _categoryName?: string,
     letterhead?: LetterheadConfig
-  ) {
+  ): { blob: Blob; fileName: string } {
     const daysInMonth = new Date(year, month, 0).getDate();
     const monthNames = [
       'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
@@ -57,7 +57,7 @@ export const ExportService = {
     ];
 
     const filteredStudents = className && className !== 'all' && className !== 'Semua Kelas'
-      ? students.filter(s => s.classId === className) 
+      ? students.filter(s => s.classId === className)
       : students;
 
     const rows: Record<string, string | number>[] = [];
@@ -130,9 +130,46 @@ export const ExportService = {
 
     const worksheet = XLSX.utils.json_to_sheet(rows);
     const workbook = XLSX.utils.book_new();
-
     XLSX.utils.book_append_sheet(workbook, worksheet, `Rekap ${monthNames[month - 1]}`);
-    XLSX.writeFile(workbook, `Rekap_${letterhead?.schoolName || 'SMAIT'}_${monthNames[month - 1]}_${year}_${className || 'Semua'}.xlsx`);
+
+    const fileName = `Rekap_${(letterhead?.schoolName || 'SMAIT').replace(/\s+/g, '_')}_${monthNames[month - 1]}_${year}_${className || 'Semua'}.xlsx`;
+    const arrayBuffer = XLSX.write(workbook, { bookType: 'xlsx', type: 'array' });
+    const blob = new Blob([arrayBuffer], {
+      type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    });
+
+    return { blob, fileName };
+  },
+
+  /**
+   * Export Monthly Attendance Matrix (Dates 1-31 x Students) to Excel
+   */
+  exportMonthlyMatrixToExcel(
+    students: Student[],
+    records: AttendanceRecord[],
+    year: number,
+    month: number,
+    className?: string,
+    categoryName?: string,
+    letterhead?: LetterheadConfig
+  ) {
+    const { blob, fileName } = this.createMonthlyMatrixExcelBlob(
+      students,
+      records,
+      year,
+      month,
+      className,
+      categoryName,
+      letterhead
+    );
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = fileName;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
   },
 
   /**
@@ -211,9 +248,9 @@ export const ExportService = {
   },
 
   /**
-   * Export Official PDF Attendance Recap with Dynamic Kop & Customizable Fields
+   * Generate Official PDF Attendance Recap Blob with Dynamic Kop & Customizable Fields
    */
-  exportMonthlyRecapPdf(
+  createMonthlyRecapPdfBlob(
     students: Student[],
     records: AttendanceRecord[],
     year: number,
@@ -222,7 +259,7 @@ export const ExportService = {
     categoryName: string = 'Semua Sesi',
     letterhead?: LetterheadConfig,
     options?: Partial<ExportCustomOptions>
-  ) {
+  ): { blob: Blob; fileName: string } {
     const doc = new jsPDF({
       orientation: 'landscape',
       unit: 'mm',
@@ -251,7 +288,7 @@ export const ExportService = {
     doc.setFontSize(14);
     doc.setTextColor(6, 95, 70); // Emerald 800
     doc.text(yayasan.toUpperCase(), 148, 13, { align: 'center' });
-    
+
     doc.setFontSize(17);
     doc.setTextColor(4, 120, 87); // Emerald 700
     doc.text(school.toUpperCase(), 148, 20, { align: 'center' });
@@ -398,7 +435,42 @@ export const ExportService = {
     doc.setFont('helvetica', 'normal');
     doc.text(letterhead?.headmasterNip || 'NIP. 19880530 201101 1 008', 215, sigY + 32);
 
-    doc.save(`Laporan_Presensi_${school.replace(/\s+/g, '_')}_${monthLabel}_${year}.pdf`);
+    const fileName = `Laporan_Presensi_${school.replace(/\s+/g, '_')}_${monthLabel}_${year}.pdf`;
+    const blob = doc.output('blob');
+    return { blob, fileName };
+  },
+
+  /**
+   * Export Official PDF Attendance Recap with Dynamic Kop & Customizable Fields
+   */
+  exportMonthlyRecapPdf(
+    students: Student[],
+    records: AttendanceRecord[],
+    year: number,
+    month: number,
+    className: string = 'Semua Kelas',
+    categoryName: string = 'Semua Sesi',
+    letterhead?: LetterheadConfig,
+    options?: Partial<ExportCustomOptions>
+  ) {
+    const { blob, fileName } = this.createMonthlyRecapPdfBlob(
+      students,
+      records,
+      year,
+      month,
+      className,
+      categoryName,
+      letterhead,
+      options
+    );
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = fileName;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
   },
 
   /**
