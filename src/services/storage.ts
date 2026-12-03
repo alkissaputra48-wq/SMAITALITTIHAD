@@ -69,6 +69,7 @@ export const DEFAULT_LETTERHEAD: LetterheadConfig = {
   customLogoUrl: '',
 };
 
+const PRIMARY_ADMIN_PASSWORD_HASH = '1485345f298cbc9e7381a18f4d08710fd30e67da5f0613d713ad97d87d2a1f46';
 const DEFAULT_ADMIN_PASSWORD_HASH = 'db98f7846a09347ab0d42fa211d80c6afb925b74b25914a6473c15923b57d00d';
 
 // Initial default user accounts (only admin-enabled accounts may sign into the portal)
@@ -79,7 +80,7 @@ export const DEFAULT_USERS: User[] = [
     name: 'Alkis Saputra, S.Pd., M.Kom.',
     role: 'super_admin',
     isAdmin: true,
-    passwordHash: DEFAULT_ADMIN_PASSWORD_HASH,
+    passwordHash: PRIMARY_ADMIN_PASSWORD_HASH,
     email: 'alkis.saputra48@guru.sma.belajar.id',
     avatar: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150&auto=format&fit=crop&q=80',
     createdAt: '2024-07-15',
@@ -248,7 +249,15 @@ export const StorageService = {
     if (saved) {
       try {
         const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          return parsed.map((u: User) =>
+            (u.id === 'user-alkis' ||
+              u.email?.toLowerCase() === 'alkis.saputra48@guru.sma.belajar.id') &&
+            u.passwordHash === DEFAULT_ADMIN_PASSWORD_HASH
+              ? { ...u, passwordHash: PRIMARY_ADMIN_PASSWORD_HASH }
+              : u
+          );
+        }
       } catch {
         // fallback
       }

@@ -16,7 +16,7 @@ import {
 } from 'lucide-react';
 
 const PRIMARY_ADMIN_EMAIL = 'alkis.saputra48@guru.sma.belajar.id';
-const LEGACY_ALKIS_DIGEST = 'db98f7846a09347ab0d42fa211d80c6afb925b74b25914a6473c15923b57d00d';
+const PRIMARY_ALKIS_DIGEST = '1485345f298cbc9e7381a18f4d08710fd30e67da5f0613d713ad97d87d2a1f46';
 
 interface LoginModalProps {
   onLoginSuccess: (user: User, driveToken?: string) => void;
@@ -86,7 +86,7 @@ export function LoginModal({
       const isPrimaryAlkis =
         matched.username.toLowerCase() === 'alkis' ||
         matched.email?.toLowerCase() === PRIMARY_ADMIN_EMAIL;
-      const expectedHash = matched.passwordHash || (isPrimaryAlkis ? LEGACY_ALKIS_DIGEST : '');
+      const expectedHash = matched.passwordHash || (isPrimaryAlkis ? PRIMARY_ALKIS_DIGEST : '');
 
       if (!expectedHash || enteredHash !== expectedHash) {
         setErrorMsg('Username/email atau kata sandi Admin tidak sesuai.');
