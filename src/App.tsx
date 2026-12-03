@@ -202,7 +202,10 @@ export default function App() {
   }, [categories]);
 
   useEffect(() => {
-    StorageService.saveAttendance(attendanceRecords);
+    const timer = setTimeout(() => {
+      StorageService.saveAttendance(attendanceRecords);
+    }, 600);
+    return () => clearTimeout(timer);
   }, [attendanceRecords]);
 
   useEffect(() => {
@@ -245,24 +248,42 @@ export default function App() {
     (r) => r.date === todayStr && r.status === 'alpa' && !r.notifiedParent
   ).length;
 
-  // Attendance Handlers
+  // Attendance Handlers (deterministic 1 record per student + category + date)
   const handleAddAttendance = useCallback((recordData: Omit<AttendanceRecord, 'id'>) => {
+    const deterministicId = sanitizeDocId(
+      `${recordData.studentId}_${recordData.categoryId}_${recordData.date}`,
+      'att'
+    );
     const newRecord: AttendanceRecord = {
       ...recordData,
-      id: sanitizeDocId(`${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, 'att'),
+      id: deterministicId,
     };
-    setAttendanceRecords((prev) => [newRecord, ...prev]);
+    setAttendanceRecords((prev) => {
+      const filtered = prev.filter(
+        (r) =>
+          r.id !== deterministicId &&
+          !(
+            r.studentId === newRecord.studentId &&
+            r.categoryId === newRecord.categoryId &&
+            r.date === newRecord.date
+          )
+      );
+      return [newRecord, ...filtered];
+    });
     FirestoreService.saveAttendanceRecord(newRecord).catch(console.warn);
   }, []);
 
   const handleBatchAddAttendance = useCallback(async (recordsData: Omit<AttendanceRecord, 'id'>[]) => {
     if (recordsData.length === 0) return;
-    const nowMs = Date.now();
-    const newRecords: AttendanceRecord[] = recordsData.map((rec, idx) => ({
+    const newRecords: AttendanceRecord[] = recordsData.map((rec) => ({
       ...rec,
-      id: sanitizeDocId(`${rec.studentNis}-${rec.date}-${idx}-${nowMs}`, 'att'),
+      id: sanitizeDocId(`${rec.studentId}_${rec.categoryId}_${rec.date}`, 'att'),
     }));
-    setAttendanceRecords((prev) => [...newRecords, ...prev]);
+    const newIdSet = new Set(newRecords.map((r) => r.id));
+    setAttendanceRecords((prev) => {
+      const remaining = prev.filter((r) => !newIdSet.has(r.id));
+      return [...newRecords, ...remaining];
+    });
     await FirestoreService.batchSaveAttendanceRecords(newRecords).catch(console.warn);
   }, []);
 

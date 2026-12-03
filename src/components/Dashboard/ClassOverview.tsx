@@ -1,4 +1,4 @@
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useEffect } from 'react';
 import { AttendanceCategory, AttendanceRecord, Student } from '../../types';
 import {
   Layers,
@@ -18,6 +18,7 @@ interface ClassOverviewProps {
   categories?: AttendanceCategory[];
   attendanceRecords: AttendanceRecord[];
   todayDateStr: string;
+  externalCategoryId?: string;
   onSelectClass?: (classId: string) => void;
   onOpenAbsentInput?: (classId: string) => void;
   onQuickMarkAbsent?: (
@@ -33,6 +34,7 @@ export function ClassOverview({
   categories = [],
   attendanceRecords,
   todayDateStr,
+  externalCategoryId,
   onSelectClass,
   onOpenAbsentInput,
   onQuickMarkAbsent,
@@ -48,10 +50,18 @@ export function ClassOverview({
     [categories]
   );
 
-  const [selectedCategoryId, setSelectedCategoryId] = useState<string>(defaultCat?.id || 'all');
+  const [selectedCategoryId, setSelectedCategoryId] = useState<string>(
+    externalCategoryId || defaultCat?.id || 'all'
+  );
   const [expandedClass, setExpandedClass] = useState<string>(
     classes.includes('XII 1') ? 'XII 1' : classes[0] || ''
   );
+
+  useEffect(() => {
+    if (externalCategoryId) {
+      setSelectedCategoryId(externalCategoryId);
+    }
+  }, [externalCategoryId]);
 
   const activeCategoryId =
     selectedCategoryId && (selectedCategoryId === 'all' || categories.some((c) => c.id === selectedCategoryId))

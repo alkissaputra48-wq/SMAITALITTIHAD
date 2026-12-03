@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState, useCallback, useMemo } from 'react';
+import React, { useEffect, useRef, useState, useCallback, useMemo, startTransition } from 'react';
 import { Html5Qrcode, Html5QrcodeSupportedFormats } from 'html5-qrcode';
 import { AttendanceCategory, AttendanceRecord, Student } from '../../types';
 import { soundFx } from '../../services/audioService';
@@ -18,6 +18,7 @@ import {
   AlertTriangle,
   Send,
   History,
+  Info,
 } from 'lucide-react';
 
 interface CameraDeviceInfo {
@@ -28,6 +29,8 @@ interface CameraDeviceInfo {
 interface RecentScanEntry {
   id: string;
   student: Student;
+  categoryId: string;
+  categoryName: string;
   status: AttendanceRecord['status'];
   timeStr: string;
   notes?: string;
@@ -56,25 +59,34 @@ export function QrScannerView({
   const [availableCameras, setAvailableCameras] = useState<CameraDeviceInfo[]>([]);
   const [selectedCameraId, setSelectedCameraId] = useState<string>('');
 
-  // Non-blocking latest scan banner + immediate in-session scan history (continues scanning automatically)
+  // Non-blocking latest scan banner + immediate in-session scan history
   const [latestScan, setLatestScan] = useState<RecentScanEntry | null>(null);
   const [sessionScanHistory, setSessionScanHistory] = useState<RecentScanEntry[]>([]);
   const [scanNotice, setScanNotice] = useState<{
-    type: 'warning' | 'error';
+    type: 'already' | 'error';
+    title: string;
     message: string;
+    extra?: string;
   } | null>(null);
 
   // Manual / Barcode input gun state
   const [manualInput, setManualInput] = useState('');
 
   const html5QrCodeRef = useRef<Html5Qrcode | null>(null);
-  const lastDecodedRef = useRef<{ code: string; at: number }>({ code: '', at: 0 });
-  const recordedKeysRef = useRef<Set<string>>(new Set());
+  const lastDecodedRef = useRef<{ code: string; catId: string; at: number }>({
+    code: '',
+    catId: '',
+    at: 0,
+  });
+  const optimisticRecordsRef = useRef<
+    Map<string, { record: AttendanceRecord; createdAt: number }>
+  >(new Map());
   const manualInputRef = useRef<HTMLInputElement | null>(null);
   const qrImageInputRef = useRef<HTMLInputElement | null>(null);
   const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const activeCategory = categories.find((c) => c.id === selectedCategoryId) || categories[0];
+  const todayStr = new Date().toISOString().split('T')[0];
 
   useEffect(() => {
     if (!selectedCategoryId && categories.length > 0) {
@@ -82,19 +94,71 @@ export function QrScannerView({
     }
   }, [categories, selectedCategoryId]);
 
-  const showTransientNotice = useCallback((type: 'warning' | 'error', message: string) => {
-    if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
-    setScanNotice({ type, message });
-    noticeTimerRef.current = setTimeout(() => {
-      setScanNotice(null);
-    }, 2200);
-  }, []);
+  // Reset duplicate frame lock whenever active session changes so same student can scan new session right away
+  useEffect(() => {
+    lastDecodedRef.current = { code: '', catId: selectedCategoryId, at: 0 };
+    setScanNotice(null);
+  }, [selectedCategoryId]);
 
-  // Continuous non-blocking QR / NIS / Barcode processing — never pauses camera or asks for confirmation
+  // O(1) Student lookup map (eliminates linear array scan on every decoded frame)
+  const studentByCodeMap = useMemo(() => {
+    const map = new Map<string, Student>();
+    students.forEach((s) => {
+      if (s.qrCodeData) map.set(s.qrCodeData.trim(), s);
+      if (s.nis) map.set(s.nis.trim(), s);
+      if (s.nisn) map.set(s.nisn.trim(), s);
+    });
+    return map;
+  }, [students]);
+
+  // O(1) Today's attendance lookup keyed by `${studentId}|${categoryId}`
+  const todayRecordByStudentCat = useMemo(() => {
+    const map = new Map<string, AttendanceRecord>();
+    attendanceRecords.forEach((r) => {
+      if (r.date === todayStr) {
+        const key = `${r.studentId}|${r.categoryId}`;
+        if (!map.has(key)) map.set(key, r);
+      }
+    });
+    return map;
+  }, [attendanceRecords, todayStr]);
+
+  // Per-session scan counts for today (supports multi-session mandatory tracking)
+  const sessionCountsToday = useMemo(() => {
+    const counts = new Map<string, number>();
+    attendanceRecords.forEach((r) => {
+      if (r.date === todayStr) {
+        counts.set(r.categoryId, (counts.get(r.categoryId) || 0) + 1);
+      }
+    });
+    return counts;
+  }, [attendanceRecords, todayStr]);
+
+  const activeStudentCount = useMemo(
+    () => students.filter((s) => s.status === 'aktif').length,
+    [students]
+  );
+
+  const showTransientNotice = useCallback(
+    (type: 'already' | 'error', title: string, message: string, extra?: string) => {
+      if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
+      setScanNotice({ type, title, message, extra });
+      noticeTimerRef.current = setTimeout(() => {
+        setScanNotice(null);
+      }, 3200);
+    },
+    []
+  );
+
+  // Fast, per-session scan handler (always reads latest state via processScanRef)
   const processScan = useCallback(
     (decodedText: string, skipSameCodeCooldown = false) => {
       if (!activeCategory) {
-        showTransientNotice('error', 'Belum ada kategori sesi presensi yang aktif.');
+        showTransientNotice(
+          'error',
+          'Sesi Tidak Aktif',
+          'Belum ada kategori sesi presensi yang aktif.'
+        );
         return;
       }
 
@@ -102,60 +166,77 @@ export function QrScannerView({
       if (!trimmed) return;
 
       const nowMs = Date.now();
-      // Ignore duplicate frame reads of the exact same code within 2.5 seconds
+      // Only throttle identical QR frames within 2.5s IN THE SAME SESSION
       if (
         !skipSameCodeCooldown &&
         lastDecodedRef.current.code === trimmed &&
+        lastDecodedRef.current.catId === activeCategory.id &&
         nowMs - lastDecodedRef.current.at < 2500
       ) {
         return;
       }
-      lastDecodedRef.current = { code: trimmed, at: nowMs };
+      lastDecodedRef.current = { code: trimmed, catId: activeCategory.id, at: nowMs };
 
-      const student = students.find(
-        (s) =>
-          s.qrCodeData === trimmed ||
-          s.nis === trimmed ||
-          s.nisn === trimmed ||
-          trimmed.includes(s.nis) ||
-          (s.nisn && trimmed.includes(s.nisn))
-      );
+      // O(1) lookup first, partial match fallback only when needed
+      let student = studentByCodeMap.get(trimmed);
+      if (!student) {
+        student = students.find(
+          (s) => trimmed.includes(s.nis) || (s.nisn && trimmed.includes(s.nisn))
+        );
+      }
 
       if (!student) {
         if (soundEnabled) soundFx.playError();
-        showTransientNotice('error', `Data siswa tidak ditemukan untuk kode: "${trimmed}"`);
+        showTransientNotice(
+          'error',
+          'Siswa Tidak Dikenali',
+          `Data siswa tidak ditemukan untuk kode: "${trimmed}"`
+        );
         return;
       }
 
       const now = new Date();
-      const todayStr = now.toISOString().split('T')[0];
+      const currentDateStr = now.toISOString().split('T')[0];
       const timeStr = now.toLocaleTimeString('id-ID', {
         hour: '2-digit',
         minute: '2-digit',
         second: '2-digit',
       });
 
-      const sessionKey = `${student.id}:${activeCategory.id}:${todayStr}`;
-      const alreadyCheckedIn = attendanceRecords.find(
-        (r) =>
-          r.studentId === student.id &&
-          r.categoryId === activeCategory.id &&
-          r.date === todayStr
-      );
+      const sessionKey = `${student.id}|${activeCategory.id}`;
+      const optEntry = optimisticRecordsRef.current.get(sessionKey);
+      if (optEntry && nowMs - optEntry.createdAt > 4000) {
+        optimisticRecordsRef.current.delete(sessionKey);
+      }
+      const existing =
+        todayRecordByStudentCat.get(sessionKey) ||
+        (optEntry && nowMs - optEntry.createdAt <= 4000 ? optEntry.record : undefined);
 
-      if (alreadyCheckedIn || recordedKeysRef.current.has(sessionKey)) {
+      if (existing) {
         if (soundEnabled) soundFx.playWarning();
-        const existingTime = alreadyCheckedIn?.time || timeStr;
+
+        // List remaining active sessions this student hasn't completed today
+        const remainingSessions = categories
+          .filter((c) => {
+            if (c.id === activeCategory.id) return false;
+            const otherKey = `${student.id}|${c.id}`;
+            const otherOpt = optimisticRecordsRef.current.get(otherKey);
+            const hasOtherOpt = otherOpt && nowMs - otherOpt.createdAt <= 4000;
+            return !todayRecordByStudentCat.has(otherKey) && !hasOtherOpt;
+          })
+          .map((c) => c.name);
+
         showTransientNotice(
-          'warning',
-          `${student.name} (${student.classId}) sudah tercatat presensi pada pukul ${existingTime} WIB.`
+          'already',
+          'Sudah Melakukan Presensi',
+          `${student.name} (Kelas ${student.classId}) sudah melakukan presensi pada sesi "${activeCategory.name}" pukul ${existing.time} WIB (Status: ${existing.status.toUpperCase()}).`,
+          remainingSessions.length > 0
+            ? `Sesi wajib lain hari ini yang belum absen: ${remainingSessions.slice(0, 3).join(', ')}${remainingSessions.length > 3 ? '...' : ''}`
+            : 'Seluruh sesi aktif hari ini sudah tercatat untuk siswa ini.'
         );
         setManualInput('');
         return;
       }
-
-      // Immediately reserve key so consecutive camera frames don't double-insert before state commits
-      recordedKeysRef.current.add(sessionKey);
 
       const [startH, startM] = activeCategory.startTime.split(':').map(Number);
       const scheduledStartMin = startH * 60 + startM;
@@ -174,46 +255,67 @@ export function QrScannerView({
         if (soundEnabled) soundFx.playSuccess();
       }
 
-      onAddAttendance({
+      const recordPayload: Omit<AttendanceRecord, 'id'> = {
         studentId: student.id,
         studentNis: student.nis,
         studentName: student.name,
         classId: student.classId,
         categoryId: activeCategory.id,
         categoryName: activeCategory.name,
-        date: todayStr,
+        date: currentDateStr,
         time: timeStr,
         status,
         notes,
         method: 'qr_scan',
         verifiedBy: currentUserRole || 'Admin',
         notifiedParent: status === 'terlambat',
-        parentNotifiedAt: status === 'terlambat' ? `${todayStr} ${timeStr}` : undefined,
+        parentNotifiedAt: status === 'terlambat' ? `${currentDateStr} ${timeStr}` : undefined,
+      };
+
+      // Reserve immediately in ref for 4s so consecutive frames don't duplicate before state commits
+      optimisticRecordsRef.current.set(sessionKey, {
+        record: { ...recordPayload, id: `opt-${sessionKey}` },
+        createdAt: nowMs,
       });
 
       const entry: RecentScanEntry = {
-        id: `${student.id}-${nowMs}`,
+        id: `${student.id}-${activeCategory.id}-${nowMs}`,
         student,
+        categoryId: activeCategory.id,
+        categoryName: activeCategory.name,
         status,
         timeStr,
         notes,
       };
 
+      // Instant visual update first, then commit state/Firestore in transition to avoid camera frame stutter
       setLatestScan(entry);
-      setSessionScanHistory((prev) => [entry, ...prev]);
+      setSessionScanHistory((prev) => [entry, ...prev.slice(0, 49)]);
       setScanNotice(null);
       setManualInput('');
+
+      startTransition(() => {
+        onAddAttendance(recordPayload);
+      });
     },
     [
       activeCategory,
-      attendanceRecords,
+      categories,
       currentUserRole,
       onAddAttendance,
       showTransientNotice,
       soundEnabled,
+      studentByCodeMap,
       students,
+      todayRecordByStudentCat,
     ]
   );
+
+  // Always keep a ref to latest processScan so running camera callback switches sessions immediately!
+  const processScanRef = useRef(processScan);
+  useEffect(() => {
+    processScanRef.current = processScan;
+  }, [processScan]);
 
   // Stop existing scanner cleanly
   const stopCamera = useCallback(async () => {
@@ -233,7 +335,7 @@ export function QrScannerView({
     setIsStartingCamera(false);
   }, []);
 
-  // Start Camera QR Scanner with visible viewport + automatic device fallback
+  // Start Camera QR Scanner with hardware BarcodeDetector acceleration + live session ref
   const startCamera = async (overrideCameraId?: string) => {
     if (isStartingCamera) return;
     setScannerError(null);
@@ -270,21 +372,18 @@ export function QrScannerView({
       }
 
       const html5QrCode = new Html5Qrcode(scannerElementId, {
-        formatsToSupport: [
-          Html5QrcodeSupportedFormats.QR_CODE,
-          Html5QrcodeSupportedFormats.CODE_128,
-          Html5QrcodeSupportedFormats.EAN_13,
-        ],
+        formatsToSupport: [Html5QrcodeSupportedFormats.QR_CODE],
+        useBarCodeDetectorIfSupported: true,
         verbose: false,
       });
 
       html5QrCodeRef.current = html5QrCode;
 
       const scanConfig = {
-        fps: 12,
+        fps: 10,
         qrbox: (viewfinderWidth: number, viewfinderHeight: number) => {
           const minEdge = Math.min(viewfinderWidth || 320, viewfinderHeight || 320);
-          const boxSize = Math.max(160, Math.min(260, Math.floor(minEdge * 0.72)));
+          const boxSize = Math.max(160, Math.min(250, Math.floor(minEdge * 0.7)));
           return { width: boxSize, height: boxSize };
         },
       };
@@ -303,7 +402,8 @@ export function QrScannerView({
             camConfig,
             scanConfig,
             (decodedText) => {
-              processScan(decodedText);
+              // Invoke via ref so switching session dropdown never suffers from stale closure
+              processScanRef.current(decodedText);
             },
             () => {
               // Normal polling frame miss
@@ -376,7 +476,7 @@ export function QrScannerView({
       const tempScanner = new Html5Qrcode('qr-file-temp', { verbose: false });
       const result = await tempScanner.scanFile(file, false);
       tempScanner.clear();
-      processScan(result, true);
+      processScanRef.current(result, true);
     } catch {
       setScannerError('QR Code tidak terbaca pada gambar tersebut. Pastikan gambar jelas.');
     } finally {
@@ -403,7 +503,7 @@ export function QrScannerView({
   const handleManualSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!manualInput.trim()) return;
-    processScan(manualInput.trim(), true);
+    processScanRef.current(manualInput.trim(), true);
   };
 
   const sendWhatsAppNotification = (student: Student, note?: string) => {
@@ -418,25 +518,27 @@ export function QrScannerView({
     window.open(`https://api.whatsapp.com/send?phone=${intlPhone}&text=${msg}`, '_blank');
   };
 
-  const todayStr = new Date().toISOString().split('T')[0];
-
-  // Combine today's persisted records for this category with instant scan history for seamless display
+  // Current session scans for today (persisted + instant pending)
   const mergedTodayScans = useMemo(() => {
     if (!activeCategory) return [];
     const persisted = attendanceRecords.filter(
       (r) => r.categoryId === activeCategory.id && r.date === todayStr
     );
-    const persistedKeys = new Set(persisted.map((r) => `${r.studentId}-${r.date}`));
+    const persistedKeys = new Set(persisted.map((r) => `${r.studentId}-${r.categoryId}`));
     const pendingLocal = sessionScanHistory
-      .filter((entry) => !persistedKeys.has(`${entry.student.id}-${todayStr}`))
+      .filter(
+        (entry) =>
+          entry.categoryId === activeCategory.id &&
+          !persistedKeys.has(`${entry.student.id}-${entry.categoryId}`)
+      )
       .map((entry) => ({
         id: entry.id,
         studentId: entry.student.id,
         studentNis: entry.student.nis,
         studentName: entry.student.name,
         classId: entry.student.classId,
-        categoryId: activeCategory.id,
-        categoryName: activeCategory.name,
+        categoryId: entry.categoryId,
+        categoryName: entry.categoryName,
         date: todayStr,
         time: entry.timeStr,
         status: entry.status,
@@ -452,39 +554,76 @@ export function QrScannerView({
     <div className="space-y-6">
       <div id="qr-file-temp" className="hidden" />
 
-      {/* Category Selector Banner */}
-      <div className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4">
-        <div>
-          <span className="text-xs font-bold text-emerald-800 bg-emerald-50 px-2.5 py-1 rounded-md border border-emerald-200/60">
-            Scan Kontinu Tanpa Konfirmasi
-          </span>
-          <h2 className="text-xl font-bold text-slate-900 mt-1.5">
-            Pemindai QR Code Presensi Real-Time
-          </h2>
-          <p className="text-slate-500 text-xs mt-0.5">
-            Setiap hasil scan langsung tercatat ke database &amp; riwayat nama muncul seketika, kamera tetap aktif untuk scan siswa berikutnya.
-          </p>
+      {/* Session Selector Banner (Strict 1 session = 1 mandatory check-in) */}
+      <div className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-sm space-y-4">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+          <div>
+            <span className="text-xs font-bold text-emerald-800 bg-emerald-50 px-2.5 py-1 rounded-md border border-emerald-200/60">
+              Wajib Absen Per Sesi · Scan Kontinu
+            </span>
+            <h2 className="text-xl font-bold text-slate-900 mt-1.5">
+              Pemindai QR Code Presensi Real-Time
+            </h2>
+            <p className="text-slate-500 text-xs mt-0.5">
+              Data scan masuk khusus untuk sesi yang dipilih. Setiap sesi wajib absen masing-masing; kamera tetap aktif tanpa konfirmasi.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            <label className="text-xs font-semibold text-slate-600 flex items-center gap-1.5">
+              <Clock className="w-4 h-4 text-emerald-600" />
+              <span>Sesi Aktif:</span>
+            </label>
+            <select
+              value={activeCategory?.id || ''}
+              onChange={(e) => {
+                setSelectedCategoryId(e.target.value);
+                setLatestScan(null);
+              }}
+              className="px-3.5 py-2 bg-emerald-50/70 text-emerald-950 font-semibold rounded-xl border border-emerald-200 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
+            >
+              {categories.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name} ({c.startTime} - {c.endTime})
+                </option>
+              ))}
+            </select>
+          </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3">
-          <label className="text-xs font-semibold text-slate-600 flex items-center gap-1.5">
-            <Clock className="w-4 h-4 text-emerald-600" />
-            <span>Pilih Jadwal Sesi:</span>
-          </label>
-          <select
-            value={selectedCategoryId}
-            onChange={(e) => {
-              setSelectedCategoryId(e.target.value);
-              setLatestScan(null);
-            }}
-            className="px-3.5 py-2 bg-emerald-50/70 text-emerald-950 font-semibold rounded-xl border border-emerald-200 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
-          >
-            {categories.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.name} ({c.startTime} - {c.endTime})
-              </option>
-            ))}
-          </select>
+        {/* Clickable Per-Session Switcher Strip */}
+        <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center gap-2">
+          <span className="text-[11px] font-bold text-slate-500 uppercase mr-1">
+            Pilih Cepat Sesi:
+          </span>
+          {categories.map((cat) => {
+            const isSelected = activeCategory?.id === cat.id;
+            const count = sessionCountsToday.get(cat.id) || 0;
+            return (
+              <button
+                key={cat.id}
+                type="button"
+                onClick={() => {
+                  setSelectedCategoryId(cat.id);
+                  setLatestScan(null);
+                }}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition cursor-pointer flex items-center gap-2 tabular-nums ${
+                  isSelected
+                    ? 'bg-emerald-700 text-white border-emerald-700 shadow-xs'
+                    : 'bg-slate-50 hover:bg-slate-100 text-slate-700 border-slate-200'
+                }`}
+              >
+                <span>{cat.code || cat.name}</span>
+                <span
+                  className={`font-mono text-[11px] px-1.5 py-0.5 rounded ${
+                    isSelected ? 'bg-white/20 text-white' : 'bg-white text-emerald-700 border border-slate-200'
+                  }`}
+                >
+                  {count}/{activeStudentCount}
+                </span>
+              </button>
+            );
+          })}
         </div>
       </div>
 
@@ -495,7 +634,9 @@ export function QrScannerView({
           <div className="flex flex-wrap items-center justify-between gap-2 pb-4 border-b border-slate-100 mb-4">
             <div className="flex items-center gap-2">
               <Camera className="w-5 h-5 text-emerald-600" />
-              <h3 className="font-bold text-slate-800 text-base">Kamera Pindai Langsung</h3>
+              <h3 className="font-bold text-slate-800 text-base">
+                Kamera Pindai · {activeCategory?.name || 'Pilih Sesi'}
+              </h3>
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
@@ -577,10 +718,10 @@ export function QrScannerView({
             </div>
           </div>
 
-          {/* Non-blocking Live Last Scan Result Banner (no modal blocking!) */}
+          {/* Non-blocking Live Last Scan Result Banner */}
           {latestScan && (
             <div
-              className={`mb-4 p-3.5 rounded-xl border flex flex-wrap items-center justify-between gap-3 transition ${
+              className={`mb-4 p-3.5 rounded-xl border flex flex-wrap items-center justify-between gap-3 ${
                 latestScan.status === 'hadir'
                   ? 'bg-emerald-50 border-emerald-200 text-emerald-950'
                   : 'bg-amber-50 border-amber-200 text-amber-950'
@@ -604,6 +745,10 @@ export function QrScannerView({
                   <div className="flex items-center gap-2 flex-wrap">
                     <span className="text-xs font-extrabold uppercase tracking-wide">
                       {latestScan.status === 'hadir' ? 'Scan Berhasil' : 'Scan Terlambat'}
+                    </span>
+                    <span className="text-xs text-slate-400">·</span>
+                    <span className="text-xs font-semibold text-emerald-800">
+                      {latestScan.categoryName}
                     </span>
                     <span className="text-xs text-slate-400">·</span>
                     <span className="text-xs font-mono tabular-nums font-bold">
@@ -635,21 +780,31 @@ export function QrScannerView({
             </div>
           )}
 
-          {/* Non-blocking Duplicate / Unknown Code Notice */}
+          {/* Clear "Sudah Melakukan Presensi" or Error Notice (non-blocking) */}
           {scanNotice && (
             <div
-              className={`mb-4 p-3 rounded-xl border text-xs font-semibold flex items-center gap-2 ${
-                scanNotice.type === 'warning'
-                  ? 'bg-amber-50 border-amber-200 text-amber-800'
-                  : 'bg-rose-50 border-rose-200 text-rose-800'
+              className={`mb-4 p-3.5 rounded-xl border text-xs flex items-start gap-2.5 ${
+                scanNotice.type === 'already'
+                  ? 'bg-blue-50 border-blue-200 text-blue-950'
+                  : 'bg-rose-50 border-rose-200 text-rose-900'
               }`}
             >
-              <AlertTriangle className="w-4 h-4 shrink-0" />
-              <span>{scanNotice.message}</span>
+              {scanNotice.type === 'already' ? (
+                <Info className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
+              ) : (
+                <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+              )}
+              <div>
+                <p className="font-bold">{scanNotice.title}</p>
+                <p className="mt-0.5">{scanNotice.message}</p>
+                {scanNotice.extra && (
+                  <p className="mt-1 text-[11px] font-semibold text-blue-800">{scanNotice.extra}</p>
+                )}
+              </div>
             </div>
           )}
 
-          {/* Scanner Viewport (ALWAYS kept mounted and non-hidden so video width > 0) */}
+          {/* Scanner Viewport (no backdrop-blur over video to prevent GPU frame stutter) */}
           <div className="relative rounded-2xl overflow-hidden bg-slate-900 min-h-[360px] flex items-center justify-center border-2 border-dashed border-slate-300">
             <div id="qr-reader-viewport" className="w-full min-h-[360px]" />
 
@@ -661,7 +816,7 @@ export function QrScannerView({
                   </div>
                   <h4 className="text-white font-bold text-base mb-1">Kamera Belum Aktif</h4>
                   <p className="text-slate-400 text-xs mb-5">
-                    Klik tombol di bawah untuk mengaktifkan pratinjau kamera. Setelah aktif, scan berjalan berurutan secara otomatis tanpa perlu konfirmasi.
+                    Klik tombol di bawah untuk mengaktifkan kamera. Pemindaian mencatat langsung ke sesi yang dipilih dan berlanjut otomatis tanpa konfirmasi.
                   </p>
                   <button
                     type="button"
@@ -675,14 +830,14 @@ export function QrScannerView({
             )}
 
             {isStartingCamera && (
-              <div className="absolute inset-0 z-10 bg-slate-900/85 flex flex-col items-center justify-center text-white gap-3">
+              <div className="absolute inset-0 z-10 bg-slate-900/90 flex flex-col items-center justify-center text-white gap-3">
                 <Loader2 className="w-8 h-8 animate-spin text-emerald-400" />
                 <p className="text-xs font-semibold">Membuka pratinjau kamera...</p>
               </div>
             )}
 
             {scannerError && (
-              <div className="absolute inset-x-4 bottom-4 z-20 p-3 bg-rose-950/95 text-rose-100 text-xs rounded-xl backdrop-blur-sm border border-rose-700 flex items-start gap-2">
+              <div className="absolute inset-x-4 bottom-4 z-20 p-3 bg-rose-950 text-rose-100 text-xs rounded-xl border border-rose-700 flex items-start gap-2">
                 <HelpCircle className="w-4 h-4 flex-shrink-0 text-rose-300 mt-0.5" />
                 <span>{scannerError}</span>
               </div>
@@ -727,7 +882,7 @@ export function QrScannerView({
             <div className="bg-gradient-to-br from-emerald-800 to-teal-950 text-white p-5 rounded-2xl shadow-md border border-emerald-700/50">
               <div className="flex items-center justify-between">
                 <span className="text-[11px] font-bold uppercase tracking-wider text-amber-300">
-                  Informasi Waktu Sesi
+                  Sesi Wajib Terpilih
                 </span>
                 <span className="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-emerald-600/60 border border-emerald-500">
                   Toleransi: {activeCategory.lateToleranceMinutes} Menit
@@ -740,13 +895,13 @@ export function QrScannerView({
               </p>
 
               <div className="mt-4 grid grid-cols-2 gap-2 text-center">
-                <div className="p-2.5 bg-white/10 rounded-xl backdrop-blur-sm border border-white/10">
+                <div className="p-2.5 bg-white/10 rounded-xl border border-white/10">
                   <span className="text-[10px] uppercase text-emerald-300 font-medium">Jam Mulai</span>
                   <p className="text-base font-black font-mono tabular-nums text-white mt-0.5">
                     {activeCategory.startTime} WIB
                   </p>
                 </div>
-                <div className="p-2.5 bg-white/10 rounded-xl backdrop-blur-sm border border-white/10">
+                <div className="p-2.5 bg-white/10 rounded-xl border border-white/10">
                   <span className="text-[10px] uppercase text-emerald-300 font-medium">Batas Terlambat</span>
                   <p className="text-base font-black font-mono tabular-nums text-amber-300 mt-0.5">
                     {(() => {
@@ -762,7 +917,7 @@ export function QrScannerView({
             </div>
           )}
 
-          {/* Live Scan Name History */}
+          {/* Live Scan Name History for selected session */}
           <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm">
             <div className="flex items-center justify-between pb-3 border-b border-slate-100 mb-3">
               <h4 className="font-bold text-slate-800 text-sm flex items-center gap-2">
@@ -770,28 +925,26 @@ export function QrScannerView({
                 <span>Riwayat Nama yang Scan ({activeCategory?.name || '-'})</span>
               </h4>
               <span className="text-xs text-emerald-800 font-mono tabular-nums font-bold bg-emerald-50 px-2 py-0.5 rounded-md">
-                {mergedTodayScans.length} Siswa
+                {mergedTodayScans.length}/{activeStudentCount} Siswa
               </span>
             </div>
 
             <div className="space-y-2 max-h-[420px] overflow-y-auto pr-1">
-              {mergedTodayScans.map((rec, idx) => {
+              {mergedTodayScans.slice(0, 60).map((rec, idx) => {
                 const isNewest = idx === 0;
                 return (
                   <div
                     key={rec.id}
-                    className={`flex items-center justify-between p-2.5 rounded-xl border transition ${
+                    className={`flex items-center justify-between p-2.5 rounded-xl border ${
                       isNewest
                         ? 'bg-emerald-50/70 border-emerald-200'
-                        : 'bg-slate-50 hover:bg-slate-100/80 border-slate-100'
+                        : 'bg-slate-50 border-slate-100'
                     }`}
                   >
                     <div className="flex items-center gap-2.5 min-w-0">
                       <div
                         className={`w-8 h-8 rounded-lg flex items-center justify-center font-bold text-xs shrink-0 ${
-                          isNewest
-                            ? 'bg-emerald-700 text-white'
-                            : 'bg-emerald-100 text-emerald-800'
+                          isNewest ? 'bg-emerald-700 text-white' : 'bg-emerald-100 text-emerald-800'
                         }`}
                       >
                         {idx + 1}

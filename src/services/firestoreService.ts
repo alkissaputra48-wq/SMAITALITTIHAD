@@ -150,7 +150,7 @@ export const FirestoreService = {
         snapshot.forEach((d) => {
           students.push(d.data() as Student);
         });
-        students.sort((a, b) => a.nis.localeCompare(b.nis));
+        students.sort((a, b) => (a.nis < b.nis ? -1 : a.nis > b.nis ? 1 : 0));
         callback(students);
       },
       (error) => {
@@ -174,7 +174,7 @@ export const FirestoreService = {
         records.sort((a, b) => {
           const dtA = `${a.date} ${a.time}`;
           const dtB = `${b.date} ${b.time}`;
-          return dtB.localeCompare(dtA);
+          return dtB < dtA ? -1 : dtB > dtA ? 1 : 0;
         });
         callback(records);
       },
