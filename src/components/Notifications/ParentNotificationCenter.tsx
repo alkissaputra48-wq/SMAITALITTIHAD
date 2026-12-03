@@ -1,5 +1,6 @@
 import { useState, useMemo } from 'react';
 import { Student, AttendanceRecord, AttendanceCategory, NotificationLog } from '../../types';
+import { getLocalDateStr } from '../../utils/dateUtils';
 import {
   Send,
   CheckCircle2,
@@ -31,7 +32,7 @@ export function ParentNotificationCenter({
   onSendBatchNotification,
   onSendSingleNotification,
 }: ParentNotificationCenterProps) {
-  const todayStr = new Date().toISOString().split('T')[0];
+  const todayStr = getLocalDateStr();
 
   const [filterType, setFilterType] = useState<string>('all');
   const [editingTemplate, setEditingTemplate] = useState<boolean>(false);

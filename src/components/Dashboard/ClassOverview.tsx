@@ -90,23 +90,29 @@ export function ClassOverview({
       const belumAbsenStudents: { student: Student }[] = [];
 
       classStudents.forEach((student) => {
-        const studentRec = classRecordsToday.find((r) => r.studentId === student.id);
-        if (!studentRec) {
+        const studentRecs = classRecordsToday.filter((r) => r.studentId === student.id);
+        if (studentRecs.length === 0) {
           belumAbsenStudents.push({ student });
-        } else if (studentRec.status === 'sakit') {
-          sakitStudents.push({ student, record: studentRec });
-        } else if (studentRec.status === 'izin') {
-          izinStudents.push({ student, record: studentRec });
-        } else if (studentRec.status === 'alpa') {
-          alpaStudents.push({ student, record: studentRec });
-        } else if (studentRec.status === 'terlambat') {
-          terlambatStudents.push({ student, record: studentRec });
-        } else if (studentRec.status === 'hadir') {
-          hadirStudents.push({ student, record: studentRec });
+          return;
         }
+        const sakitRec = studentRecs.find((r) => r.status === 'sakit');
+        const izinRec = studentRecs.find((r) => r.status === 'izin');
+        const alpaRec = studentRecs.find((r) => r.status === 'alpa');
+        const terlambatRec = studentRecs.find((r) => r.status === 'terlambat');
+        const hadirRec = studentRecs.find((r) => r.status === 'hadir');
+
+        if (sakitRec) sakitStudents.push({ student, record: sakitRec });
+        if (izinRec) izinStudents.push({ student, record: izinRec });
+        if (alpaRec) alpaStudents.push({ student, record: alpaRec });
+        if (terlambatRec) terlambatStudents.push({ student, record: terlambatRec });
+        if (hadirRec) hadirStudents.push({ student, record: hadirRec });
       });
 
-      const totalPresent = hadirStudents.length + terlambatStudents.length;
+      const presentStudentIds = new Set([
+        ...hadirStudents.map((x) => x.student.id),
+        ...terlambatStudents.map((x) => x.student.id),
+      ]);
+      const totalPresent = presentStudentIds.size;
       const percentage = totalInClass > 0 ? Math.round((totalPresent / totalInClass) * 100) : 0;
 
       return {

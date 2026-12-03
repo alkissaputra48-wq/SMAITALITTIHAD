@@ -1,5 +1,6 @@
 import { useState, useMemo, useEffect } from 'react';
 import { AttendanceCategory, AttendanceRecord, Student, User } from '../../types';
+import { getLocalDateStr } from '../../utils/dateUtils';
 import { StatCard } from './StatCard';
 import { PrayerTracker } from './PrayerTracker';
 import { ClassOverview } from './ClassOverview';
@@ -51,101 +52,140 @@ export function DashboardView({
   onSendWhatsApp,
   onSelectClassFilter,
 }: DashboardViewProps) {
-  const todayStr = new Date().toISOString().split('T')[0];
+  const localToday = getLocalDateStr();
+
+  // Monitoring date defaults to today (local time), auto-syncs whenever records change
+  const [monitoringDate, setMonitoringDate] = useState<string>(localToday);
+  // Default 'all' aggregates ALL sessions on that day so Dashboard immediately reflects today's activity!
+  const [selectedSessionId, setSelectedSessionId] = useState<string>('all');
+
+  // Keep monitoringDate updated when calendar day rolls over at midnight
+  useEffect(() => {
+    const interval = setInterval(() => {
+      const currentLocal = getLocalDateStr();
+      setMonitoringDate((prev) => (prev === localToday && prev !== currentLocal ? currentLocal : prev));
+    }, 60_000);
+    return () => clearInterval(interval);
+  }, [localToday]);
 
   const activeCategories = useMemo(
     () => categories.filter((c) => c.isActive),
     [categories]
   );
 
-  const defaultCat = useMemo(
-    () => activeCategories.find((c) => c.code === 'PAGI') || activeCategories[0] || categories[0],
-    [activeCategories, categories]
-  );
-
-  const [selectedSessionId, setSelectedSessionId] = useState<string>(defaultCat?.id || '');
-
-  useEffect(() => {
-    if (!selectedSessionId && defaultCat?.id) {
-      setSelectedSessionId(defaultCat.id);
-    }
-  }, [defaultCat, selectedSessionId]);
-
   const activeMonitoringCat =
-    categories.find((c) => c.id === selectedSessionId) || defaultCat;
+    selectedSessionId === 'all'
+      ? null
+      : categories.find((c) => c.id === selectedSessionId) || null;
 
   const activeStudents = useMemo(() => students.filter((s) => s.status === 'aktif'), [students]);
   const totalStudents = activeStudents.length;
 
-  const todayRecords = useMemo(() => {
-    return attendanceRecords.filter((r) => r.date === todayStr);
-  }, [attendanceRecords, todayStr]);
+  const dayRecords = useMemo(() => {
+    return attendanceRecords.filter((r) => r.date === monitoringDate);
+  }, [attendanceRecords, monitoringDate]);
 
-  // Metrics strictly scoped to the selected monitoring session (1 session = 1 mandatory check-in per student)
+  // Metrics for selected date & session (when 'all', tracks unique students present/late/absent on that day + total logs)
   const metrics = useMemo(() => {
     const targetRecs = activeMonitoringCat
-      ? todayRecords.filter((r) => r.categoryId === activeMonitoringCat.id)
-      : todayRecords;
+      ? dayRecords.filter((r) => r.categoryId === activeMonitoringCat.id)
+      : dayRecords;
 
-    const byStudent = new Map<string, AttendanceRecord>();
-    targetRecs.forEach((r) => {
-      if (!byStudent.has(r.studentId)) byStudent.set(r.studentId, r);
-    });
+    if (activeMonitoringCat) {
+      const byStudent = new Map<string, AttendanceRecord>();
+      targetRecs.forEach((r) => {
+        if (!byStudent.has(r.studentId)) byStudent.set(r.studentId, r);
+      });
 
-    let hadir = 0;
-    let terlambat = 0;
-    let izin = 0;
-    let sakit = 0;
-    let alpa = 0;
+      let hadir = 0;
+      let terlambat = 0;
+      let izin = 0;
+      let sakit = 0;
+      let alpa = 0;
 
-    byStudent.forEach((r) => {
-      if (r.status === 'hadir') hadir++;
-      else if (r.status === 'terlambat') terlambat++;
-      else if (r.status === 'izin') izin++;
-      else if (r.status === 'sakit') sakit++;
-      else if (r.status === 'alpa') alpa++;
-    });
+      byStudent.forEach((r) => {
+        if (r.status === 'hadir') hadir++;
+        else if (r.status === 'terlambat') terlambat++;
+        else if (r.status === 'izin') izin++;
+        else if (r.status === 'sakit') sakit++;
+        else if (r.status === 'alpa') alpa++;
+      });
 
-    const belumAbsen = Math.max(0, totalStudents - byStudent.size);
+      return {
+        totalLogs: targetRecs.length,
+        hadirTotal: hadir + terlambat,
+        hadir,
+        terlambat,
+        izinSakit: izin + sakit,
+        alpa,
+        belumAbsen: Math.max(0, totalStudents - byStudent.size),
+      };
+    }
+
+    // 'all' sessions mode: aggregate across all sessions on monitoringDate
+    const recordedStudentIds = new Set(targetRecs.map((r) => r.studentId));
+    const hadirStudents = new Set(
+      targetRecs.filter((r) => r.status === 'hadir').map((r) => r.studentId)
+    );
+    const lateStudents = new Set(
+      targetRecs.filter((r) => r.status === 'terlambat').map((r) => r.studentId)
+    );
+    const enteredStudents = new Set(
+      targetRecs
+        .filter((r) => r.status === 'hadir' || r.status === 'terlambat')
+        .map((r) => r.studentId)
+    );
+    const izinSakitCount = targetRecs.filter(
+      (r) => r.status === 'izin' || r.status === 'sakit'
+    ).length;
+    const alpaCount = targetRecs.filter((r) => r.status === 'alpa').length;
 
     return {
-      hadirTotal: hadir + terlambat,
-      hadir,
-      terlambat,
-      izinSakit: izin + sakit,
-      alpa,
-      belumAbsen,
+      totalLogs: targetRecs.length,
+      hadirTotal: enteredStudents.size,
+      hadir: hadirStudents.size,
+      terlambat: lateStudents.size,
+      izinSakit: izinSakitCount,
+      alpa: alpaCount,
+      belumAbsen: Math.max(0, totalStudents - recordedStudentIds.size),
     };
-  }, [activeMonitoringCat, todayRecords, totalStudents]);
+  }, [activeMonitoringCat, dayRecords, totalStudents]);
 
-  // Per-session progress summary across all active sessions today
+  // Per-session detailed summary for ALL sessions (shows Hadir, Terlambat, Izin/Sakit/Alpa, Belum Absen on monitoringDate)
   const perSessionSummary = useMemo(() => {
-    return activeCategories.map((cat) => {
-      const catRecs = todayRecords.filter((r) => r.categoryId === cat.id);
+    const list = categories.length > 0 ? activeCategories : categories;
+    return list.map((cat) => {
+      const catRecs = dayRecords.filter((r) => r.categoryId === cat.id);
       const uniqueIds = new Set(catRecs.map((r) => r.studentId));
-      const hadirCount = catRecs.filter(
-        (r) => r.status === 'hadir' || r.status === 'terlambat'
-      ).length;
+      const tepatWaktuCount = catRecs.filter((r) => r.status === 'hadir').length;
+      const terlambatCount = catRecs.filter((r) => r.status === 'terlambat').length;
+      const masukTotal = tepatWaktuCount + terlambatCount;
       const absentMarkedCount = catRecs.filter(
         (r) => r.status === 'izin' || r.status === 'sakit' || r.status === 'alpa'
       ).length;
       const belumAbsenCount = Math.max(0, totalStudents - uniqueIds.size);
       return {
         category: cat,
-        hadirCount,
+        tepatWaktuCount,
+        terlambatCount,
+        masukTotal,
         absentMarkedCount,
         belumAbsenCount,
         percent: totalStudents > 0 ? Math.round((uniqueIds.size / totalStudents) * 100) : 0,
       };
     });
-  }, [activeCategories, todayRecords, totalStudents]);
+  }, [activeCategories, categories, dayRecords, totalStudents]);
 
-  const todayFormatted = new Date().toLocaleDateString('id-ID', {
-    weekday: 'long',
-    day: 'numeric',
-    month: 'long',
-    year: 'numeric',
-  });
+  const formattedMonitoringDate = useMemo(() => {
+    const [y, m, d] = monitoringDate.split('-').map(Number);
+    if (!y || !m || !d) return monitoringDate;
+    return new Date(y, m - 1, d).toLocaleDateString('id-ID', {
+      weekday: 'long',
+      day: 'numeric',
+      month: 'long',
+      year: 'numeric',
+    });
+  }, [monitoringDate]);
 
   const classCount = useMemo(
     () => new Set(activeStudents.map((s) => s.classId)).size,
@@ -173,12 +213,18 @@ export function DashboardView({
             </h1>
 
             <p className="text-emerald-100 text-xs md:text-sm max-w-2xl leading-relaxed">
-              Setiap sesi wajib absen masing-masing per siswa. Pantau jumlah Hadir dan Belum Absen per sesi dan per kelas, serta input siswa Izin, Sakit, atau Alpa secara langsung.
+              Pemantauan otomatis harian tersinkron real-time: pantau siswa yang sudah masuk, terlambat, belum absen, serta progres kehadiran setiap sesi wajib pada hari terpilih.
             </p>
 
-            <div className="flex items-center gap-2 pt-1 text-xs text-emerald-300 font-medium">
-              <Calendar className="w-4 h-4 text-amber-300" />
-              <span>{todayFormatted}</span>
+            <div className="flex flex-wrap items-center gap-3 pt-1 text-xs text-emerald-300 font-medium">
+              <div className="flex items-center gap-1.5">
+                <Calendar className="w-4 h-4 text-amber-300" />
+                <span>{formattedMonitoringDate}</span>
+              </div>
+              <span className="text-emerald-500">·</span>
+              <span className="font-mono text-amber-300 font-bold">
+                {dayRecords.length} catatan presensi tercatat hari ini
+              </span>
             </div>
           </div>
 
@@ -222,68 +268,123 @@ export function DashboardView({
         </div>
       </div>
 
-      {/* Per-Session Mandatory Monitoring Selector */}
+      {/* Per-Session Mandatory Monitoring Selector & Date Filter */}
       <div className="bg-white p-4 rounded-2xl border border-slate-200/80 shadow-sm space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2">
             <CheckSquare className="w-4 h-4 text-emerald-700" />
-            <h2 className="text-sm font-bold text-slate-900">
-              Monitoring Kehadiran Per Sesi (1 Sesi Wajib Absen)
-            </h2>
+            <div>
+              <h2 className="text-sm font-bold text-slate-900">
+                Pemantauan Kehadiran Per Sesi ({monitoringDate === localToday ? 'Hari Ini' : monitoringDate})
+              </h2>
+              <p className="text-[11px] text-slate-500">
+                Pilih tanggal atau klik kartu sesi di bawah untuk memantau siswa masuk, terlambat, dan belum absen pada sesi tersebut.
+              </p>
+            </div>
           </div>
 
-          <select
-            value={activeMonitoringCat?.id || ''}
-            onChange={(e) => setSelectedSessionId(e.target.value)}
-            className="px-3 py-1.5 bg-emerald-50 border border-emerald-200 rounded-xl text-xs font-bold text-emerald-950 focus:outline-none focus:ring-2 focus:ring-emerald-500"
-          >
-            {categories.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.name} ({c.startTime} - {c.endTime})
-              </option>
-            ))}
-          </select>
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              type="date"
+              value={monitoringDate}
+              onChange={(e) => setMonitoringDate(e.target.value || localToday)}
+              className="px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+            />
+            {monitoringDate !== localToday && (
+              <button
+                type="button"
+                onClick={() => setMonitoringDate(localToday)}
+                className="px-2.5 py-1.5 bg-emerald-50 text-emerald-700 border border-emerald-200 rounded-xl text-xs font-bold cursor-pointer hover:bg-emerald-100"
+              >
+                Hari Ini
+              </button>
+            )}
+            <select
+              value={selectedSessionId}
+              onChange={(e) => setSelectedSessionId(e.target.value)}
+              className="px-3 py-1.5 bg-emerald-50 border border-emerald-200 rounded-xl text-xs font-bold text-emerald-950 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+            >
+              <option value="all">Semua Sesi Hari Ini ({dayRecords.length} scan)</option>
+              {categories.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name} ({c.startTime} - {c.endTime})
+                </option>
+              ))}
+            </select>
+          </div>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-2.5">
-          {perSessionSummary.map(({ category, hadirCount, belumAbsenCount, absentMarkedCount }) => {
-            const isSelected = activeMonitoringCat?.id === category.id;
-            return (
-              <button
-                key={category.id}
-                type="button"
-                onClick={() => setSelectedSessionId(category.id)}
-                className={`p-3 rounded-xl border text-left transition cursor-pointer tabular-nums ${
-                  isSelected
-                    ? 'bg-emerald-50 border-emerald-400 ring-1 ring-emerald-400'
-                    : 'bg-slate-50/70 hover:bg-slate-100 border-slate-200'
-                }`}
-              >
-                <div className="flex items-center justify-between gap-1">
-                  <span className="text-xs font-extrabold text-slate-900 truncate">
-                    {category.code || category.name}
-                  </span>
-                  {category.isRequired && (
-                    <span className="text-[10px] font-bold text-emerald-700 shrink-0">Wajib</span>
-                  )}
-                </div>
-                <p className="text-[11px] text-slate-500 truncate mt-0.5">{category.name}</p>
-                <div className="mt-2 flex items-center justify-between text-[11px] font-mono">
-                  <span className="font-bold text-emerald-700">{hadirCount} Hadir</span>
-                  <span className="font-bold text-amber-700">{belumAbsenCount} Belum</span>
-                </div>
-                {absentMarkedCount > 0 && (
-                  <p className="text-[10px] text-slate-500 mt-0.5 font-mono">
-                    {absentMarkedCount} Izin/Sakit/Alpa
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-2.5">
+          {/* All Sessions Summary Card */}
+          <button
+            type="button"
+            onClick={() => setSelectedSessionId('all')}
+            className={`p-3 rounded-xl border text-left transition cursor-pointer tabular-nums ${
+              selectedSessionId === 'all'
+                ? 'bg-emerald-50 border-emerald-500 ring-1 ring-emerald-500'
+                : 'bg-slate-50/70 hover:bg-slate-100 border-slate-200'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-1">
+              <span className="text-xs font-extrabold text-slate-900">Semua Sesi Hari Ini</span>
+              <span className="text-[10px] font-mono font-bold text-emerald-700">
+                {dayRecords.length} log
+              </span>
+            </div>
+            <p className="text-[11px] text-slate-500 mt-0.5">Gabungan seluruh jadwal sesi</p>
+            <div className="mt-2 flex items-center justify-between text-[11px] font-mono">
+              <span className="font-bold text-emerald-700">
+                {dayRecords.filter((r) => r.status === 'hadir').length} Tepat Waktu
+              </span>
+              <span className="font-bold text-amber-700">
+                {dayRecords.filter((r) => r.status === 'terlambat').length} Terlambat
+              </span>
+            </div>
+          </button>
+
+          {perSessionSummary.map(
+            ({ category, tepatWaktuCount, terlambatCount, masukTotal, belumAbsenCount, absentMarkedCount }) => {
+              const isSelected = selectedSessionId === category.id;
+              return (
+                <button
+                  key={category.id}
+                  type="button"
+                  onClick={() => setSelectedSessionId(category.id)}
+                  className={`p-3 rounded-xl border text-left transition cursor-pointer tabular-nums ${
+                    isSelected
+                      ? 'bg-emerald-50 border-emerald-500 ring-1 ring-emerald-500'
+                      : 'bg-slate-50/70 hover:bg-slate-100 border-slate-200'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="text-xs font-extrabold text-slate-900 truncate">
+                      {category.name}
+                    </span>
+                    <span className="text-[10px] font-mono font-bold text-emerald-700 shrink-0">
+                      {masukTotal}/{totalStudents}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-500 mt-0.5 font-mono">
+                    {category.startTime} - {category.endTime} WIB
                   </p>
-                )}
-              </button>
-            );
-          })}
+                  <div className="mt-2 flex items-center justify-between text-[11px] font-mono flex-wrap gap-1">
+                    <span className="font-bold text-emerald-700">{tepatWaktuCount} Masuk</span>
+                    <span className="font-bold text-amber-700">{terlambatCount} Telat</span>
+                    <span className="font-semibold text-slate-500">{belumAbsenCount} Belum</span>
+                  </div>
+                  {absentMarkedCount > 0 && (
+                    <p className="text-[10px] text-purple-700 mt-0.5 font-mono font-semibold">
+                      {absentMarkedCount} Izin/Sakit/Alpa
+                    </p>
+                  )}
+                </button>
+              );
+            }
+          )}
         </div>
       </div>
 
-      {/* Primary Key Stats Grid (reflecting selected session) */}
+      {/* Primary Key Stats Grid */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-4">
         <StatCard
           title="Total Siswa Aktif"
@@ -297,7 +398,7 @@ export function DashboardView({
         />
 
         <StatCard
-          title={`Hadir (${activeMonitoringCat?.code || 'Sesi'})`}
+          title={`Sudah Masuk (${activeMonitoringCat?.code || 'Hari Ini'})`}
           count={metrics.hadirTotal}
           total={totalStudents}
           icon={<CheckCircle className="w-5 h-5" />}
@@ -309,7 +410,19 @@ export function DashboardView({
         />
 
         <StatCard
-          title={`Belum Absen (${activeMonitoringCat?.code || 'Sesi'})`}
+          title={`Terlambat (${activeMonitoringCat?.code || 'Hari Ini'})`}
+          count={metrics.terlambat}
+          total={totalStudents}
+          icon={<Clock className="w-5 h-5" />}
+          colorClass="text-amber-600"
+          bgLightClass="bg-amber-50"
+          borderClass="border-amber-200"
+          subtext="Siswa scan melewati toleransi"
+          onClick={() => onNavigate('presensi')}
+        />
+
+        <StatCard
+          title={`Belum Absen (${activeMonitoringCat?.code || 'Hari Ini'})`}
           count={metrics.belumAbsen}
           total={totalStudents}
           icon={<Hourglass className="w-5 h-5" />}
@@ -318,18 +431,6 @@ export function DashboardView({
           borderClass="border-amber-200"
           subtext="Klik untuk input Izin/Sakit/Alpa"
           onClick={() => (onOpenAbsentInput ? onOpenAbsentInput('all') : onNavigate('izin_sakit_alpa'))}
-        />
-
-        <StatCard
-          title="Terlambat"
-          count={metrics.terlambat}
-          total={totalStudents}
-          icon={<Clock className="w-5 h-5" />}
-          colorClass="text-amber-600"
-          bgLightClass="bg-amber-50"
-          borderClass="border-amber-200"
-          subtext="Lewat toleransi kedatangan"
-          onClick={() => onNavigate('presensi')}
         />
 
         <StatCard
@@ -357,6 +458,17 @@ export function DashboardView({
         />
       </div>
 
+      {/* Live Student Check-in / Late / Belum Absen Monitor */}
+      <LiveFeed
+        records={attendanceRecords}
+        students={students}
+        categories={categories}
+        selectedDateStr={monitoringDate}
+        selectedSessionId={selectedSessionId}
+        onSendWhatsApp={onSendWhatsApp}
+        onQuickMarkAbsent={onQuickMarkAbsent}
+      />
+
       {/* Middle Row: Prayer Tracker & Class Distribution Monitoring */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         <div className="lg:col-span-5">
@@ -364,7 +476,7 @@ export function DashboardView({
             students={students}
             categories={categories}
             attendanceRecords={attendanceRecords}
-            todayDateStr={todayStr}
+            todayDateStr={monitoringDate}
           />
         </div>
 
@@ -373,8 +485,8 @@ export function DashboardView({
             students={students}
             categories={categories}
             attendanceRecords={attendanceRecords}
-            todayDateStr={todayStr}
-            externalCategoryId={activeMonitoringCat?.id}
+            todayDateStr={monitoringDate}
+            externalCategoryId={selectedSessionId}
             onSelectClass={(cls) => {
               if (onSelectClassFilter) onSelectClassFilter(cls);
               onNavigate('presensi');
@@ -384,15 +496,6 @@ export function DashboardView({
             onSendWhatsApp={onSendWhatsApp}
           />
         </div>
-      </div>
-
-      {/* Bottom Row: Live Scanner Feed */}
-      <div>
-        <LiveFeed
-          records={attendanceRecords}
-          students={students}
-          onSendWhatsApp={onSendWhatsApp}
-        />
       </div>
     </div>
   );

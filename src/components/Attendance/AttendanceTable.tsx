@@ -1,6 +1,7 @@
 import { useState, useMemo } from 'react';
 import { AttendanceRecord, AttendanceCategory, Student, AttendanceStatus } from '../../types';
 import { ExportService } from '../../services/exportService';
+import { getLocalDateStr } from '../../utils/dateUtils';
 import { ManualAttendanceModal } from './ManualAttendanceModal';
 import { BulkAttendanceImportModal } from './BulkAttendanceImportModal';
 import {
@@ -47,7 +48,7 @@ export function AttendanceTable({
   onClearAttendance,
   onOpenAbsentInput,
 }: AttendanceTableProps) {
-  const todayStr = new Date().toISOString().split('T')[0];
+  const todayStr = getLocalDateStr();
 
   const [dateFilter, setDateFilter] = useState<string>(todayStr);
   const [classFilter, setClassFilter] = useState<string>(initialClassFilter);

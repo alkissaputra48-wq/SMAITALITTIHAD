@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState, useCallback, useMemo, startTransiti
 import { Html5Qrcode, Html5QrcodeSupportedFormats } from 'html5-qrcode';
 import { AttendanceCategory, AttendanceRecord, Student } from '../../types';
 import { soundFx } from '../../services/audioService';
+import { getLocalDateStr } from '../../utils/dateUtils';
 import {
   Camera,
   CameraOff,
@@ -19,6 +20,9 @@ import {
   Send,
   History,
   Info,
+  SwitchCamera,
+  Flashlight,
+  RefreshCw,
 } from 'lucide-react';
 
 interface CameraDeviceInfo {
@@ -58,6 +62,9 @@ export function QrScannerView({
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [availableCameras, setAvailableCameras] = useState<CameraDeviceInfo[]>([]);
   const [selectedCameraId, setSelectedCameraId] = useState<string>('');
+  const [facingMode, setFacingMode] = useState<'environment' | 'user'>('environment');
+  const [torchSupported, setTorchSupported] = useState(false);
+  const [torchOn, setTorchOn] = useState(false);
 
   // Non-blocking latest scan banner + immediate in-session scan history
   const [latestScan, setLatestScan] = useState<RecentScanEntry | null>(null);
@@ -86,7 +93,7 @@ export function QrScannerView({
   const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const activeCategory = categories.find((c) => c.id === selectedCategoryId) || categories[0];
-  const todayStr = new Date().toISOString().split('T')[0];
+  const todayStr = getLocalDateStr();
 
   useEffect(() => {
     if (!selectedCategoryId && categories.length > 0) {
@@ -196,7 +203,7 @@ export function QrScannerView({
       }
 
       const now = new Date();
-      const currentDateStr = now.toISOString().split('T')[0];
+      const currentDateStr = getLocalDateStr(now);
       const timeStr = now.toLocaleTimeString('id-ID', {
         hour: '2-digit',
         minute: '2-digit',
@@ -331,12 +338,42 @@ export function QrScannerView({
       }
       html5QrCodeRef.current = null;
     }
+    const viewportEl = document.getElementById('qr-reader-viewport');
+    const lingeringVideo = viewportEl?.querySelector('video');
+    if (lingeringVideo && lingeringVideo.srcObject instanceof MediaStream) {
+      lingeringVideo.srcObject.getTracks().forEach((t) => t.stop());
+      lingeringVideo.srcObject = null;
+    }
+    setTorchOn(false);
+    setTorchSupported(false);
     setIsScanning(false);
     setIsStartingCamera(false);
   }, []);
 
-  // Start Camera QR Scanner with hardware BarcodeDetector acceleration + live session ref
-  const startCamera = async (overrideCameraId?: string) => {
+  // Toggle mobile camera flash/torch when hardware supports it
+  const toggleTorch = async () => {
+    const instance = html5QrCodeRef.current;
+    if (!instance || !isScanning) return;
+    try {
+      const capabilities = instance.getRunningTrackCameraCapabilities();
+      const torch = capabilities.torchFeature();
+      if (!torch.isSupported()) {
+        setTorchSupported(false);
+        return;
+      }
+      const nextState = !torchOn;
+      await torch.apply(nextState);
+      setTorchOn(nextState);
+    } catch (err) {
+      console.warn('Torch toggle failed:', err);
+    }
+  };
+
+  // Start Camera QR Scanner without competing getCameras() probes that black out mobile streams
+  const startCamera = async (
+    overrideCameraId?: string,
+    overrideFacing?: 'environment' | 'user'
+  ) => {
     if (isStartingCamera) return;
     setScannerError(null);
     setIsStartingCamera(true);
@@ -357,20 +394,6 @@ export function QrScannerView({
         throw new Error('Browser tidak mendukung akses kamera atau halaman tidak dijalankan via HTTPS.');
       }
 
-      let cams: CameraDeviceInfo[] = availableCameras;
-      try {
-        const detected = await Html5Qrcode.getCameras();
-        if (detected && detected.length > 0) {
-          cams = detected.map((c, idx) => ({
-            id: c.id,
-            label: c.label || `Kamera ${idx + 1}`,
-          }));
-          setAvailableCameras(cams);
-        }
-      } catch {
-        // Proceed with facingMode constraints
-      }
-
       const html5QrCode = new Html5Qrcode(scannerElementId, {
         formatsToSupport: [Html5QrcodeSupportedFormats.QR_CODE],
         useBarCodeDetectorIfSupported: true,
@@ -381,17 +404,23 @@ export function QrScannerView({
 
       const scanConfig = {
         fps: 10,
+        disableFlip: false,
         qrbox: (viewfinderWidth: number, viewfinderHeight: number) => {
-          const minEdge = Math.min(viewfinderWidth || 320, viewfinderHeight || 320);
-          const boxSize = Math.max(160, Math.min(250, Math.floor(minEdge * 0.7)));
+          const minEdge = Math.min(viewfinderWidth || 300, viewfinderHeight || 300);
+          const boxSize = Math.max(150, Math.min(250, Math.floor(minEdge * 0.72)));
           return { width: boxSize, height: boxSize };
         },
       };
 
-      const targetCamId = overrideCameraId || selectedCameraId;
-      const candidateConstraints: Array<string | MediaTrackConstraints> = targetCamId
-        ? [targetCamId, { facingMode: 'environment' }, { facingMode: 'user' }]
-        : [{ facingMode: 'environment' }, { facingMode: 'user' }, ...(cams[0]?.id ? [cams[0].id] : [])];
+      const targetFacing = overrideFacing || facingMode;
+      const alternateFacing: 'environment' | 'user' =
+        targetFacing === 'environment' ? 'user' : 'environment';
+      const explicitCamId =
+        overrideCameraId !== undefined ? overrideCameraId : selectedCameraId;
+
+      const candidateConstraints: Array<string | MediaTrackConstraints> = explicitCamId
+        ? [explicitCamId, { facingMode: targetFacing }, { facingMode: alternateFacing }]
+        : [{ facingMode: targetFacing }, { facingMode: alternateFacing }];
 
       let started = false;
       let lastError: unknown = null;
@@ -410,9 +439,6 @@ export function QrScannerView({
             }
           );
           started = true;
-          if (typeof camConfig === 'string') {
-            setSelectedCameraId(camConfig);
-          }
           break;
         } catch (err) {
           lastError = err;
@@ -423,30 +449,73 @@ export function QrScannerView({
         throw lastError || new Error('Kamera tidak tersedia.');
       }
 
+      // Harden mobile <video> playback attributes (iOS Safari / Android Chrome / WebViews)
       const videoEl = viewportEl.querySelector('video');
       if (videoEl) {
+        videoEl.setAttribute('autoplay', 'true');
         videoEl.setAttribute('playsinline', 'true');
+        videoEl.setAttribute('webkit-playsinline', 'true');
+        videoEl.setAttribute('muted', 'true');
+        videoEl.autoplay = true;
+        videoEl.playsInline = true;
         videoEl.muted = true;
+        videoEl.style.opacity = '1';
+        videoEl.style.visibility = 'visible';
+
+        if (videoEl.readyState < 2 || videoEl.videoWidth === 0) {
+          await new Promise<void>((resolve) => {
+            let settled = false;
+            const done = () => {
+              if (settled) return;
+              settled = true;
+              videoEl.removeEventListener('loadeddata', done);
+              videoEl.removeEventListener('playing', done);
+              resolve();
+            };
+            videoEl.addEventListener('loadeddata', done);
+            videoEl.addEventListener('playing', done);
+            setTimeout(done, 1200);
+          });
+        }
+
         if (videoEl.paused) {
-          videoEl.play().catch(() => {});
+          try {
+            await videoEl.play();
+          } catch {
+            // Ignore autoplay promise error when muted+playsInline already started
+          }
         }
       }
 
+      // Check torch capability & active track settings (zero extra getUserMedia calls!)
       try {
-        const refreshed = await Html5Qrcode.getCameras();
-        if (refreshed && refreshed.length > 0) {
-          setAvailableCameras(
-            refreshed.map((c, idx) => ({
-              id: c.id,
-              label: c.label || `Kamera ${idx + 1}`,
-            }))
-          );
-          if (!selectedCameraId && refreshed[0]) {
-            setSelectedCameraId(refreshed[0].id);
+        const capabilities = html5QrCode.getRunningTrackCameraCapabilities();
+        setTorchSupported(Boolean(capabilities.torchFeature()?.isSupported()));
+        setTorchOn(false);
+      } catch {
+        setTorchSupported(false);
+      }
+
+      try {
+        const settings = html5QrCode.getRunningTrackSettings();
+        const activeDeviceId = settings?.deviceId || '';
+        if (navigator.mediaDevices.enumerateDevices) {
+          const devices = await navigator.mediaDevices.enumerateDevices();
+          const videoInputs = devices
+            .filter((d) => d.kind === 'videoinput' && d.deviceId)
+            .map((d, idx) => ({
+              id: d.deviceId,
+              label: d.label || `Kamera ${idx + 1}`,
+            }));
+          if (videoInputs.length > 0) {
+            setAvailableCameras(videoInputs);
+            if (activeDeviceId) {
+              setSelectedCameraId(activeDeviceId);
+            }
           }
         }
       } catch {
-        // Ignore
+        // Passive device listing failed; active camera continues cleanly
       }
 
       setIsScanning(true);
@@ -465,6 +534,16 @@ export function QrScannerView({
       setIsScanning(false);
     } finally {
       setIsStartingCamera(false);
+    }
+  };
+
+  const handleSwitchFacingMode = () => {
+    const nextFacing: 'environment' | 'user' =
+      facingMode === 'environment' ? 'user' : 'environment';
+    setFacingMode(nextFacing);
+    setSelectedCameraId('');
+    if (isScanning) {
+      startCamera('', nextFacing);
     }
   };
 
@@ -640,6 +719,33 @@ export function QrScannerView({
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={handleSwitchFacingMode}
+                disabled={isStartingCamera}
+                className="flex items-center gap-1.5 px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-semibold transition cursor-pointer disabled:opacity-60"
+                title="Ganti Kamera Belakang / Depan"
+              >
+                <SwitchCamera className="w-3.5 h-3.5 text-emerald-700" />
+                <span>{facingMode === 'environment' ? 'Belakang' : 'Depan'}</span>
+              </button>
+
+              {isScanning && torchSupported && (
+                <button
+                  type="button"
+                  onClick={toggleTorch}
+                  className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-semibold transition cursor-pointer border ${
+                    torchOn
+                      ? 'bg-amber-100 text-amber-900 border-amber-300'
+                      : 'bg-slate-100 hover:bg-slate-200 text-slate-700 border-transparent'
+                  }`}
+                  title={torchOn ? 'Matikan Lampu Flash' : 'Nyalakan Lampu Flash'}
+                >
+                  <Flashlight className="w-3.5 h-3.5" />
+                  <span>{torchOn ? 'Flash ON' : 'Flash'}</span>
+                </button>
+              )}
+
               {availableCameras.length > 1 && (
                 <select
                   value={selectedCameraId}
@@ -650,8 +756,8 @@ export function QrScannerView({
                       startCamera(nextId);
                     }
                   }}
-                  className="px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-semibold text-slate-700 max-w-[180px]"
-                  title="Pilih Perangkat Kamera"
+                  className="px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-semibold text-slate-700 max-w-[160px]"
+                  title="Pilih Lensa Kamera"
                 >
                   {availableCameras.map((cam) => (
                     <option key={cam.id} value={cam.id}>
@@ -659,6 +765,17 @@ export function QrScannerView({
                     </option>
                   ))}
                 </select>
+              )}
+
+              {isScanning && (
+                <button
+                  type="button"
+                  onClick={() => startCamera(selectedCameraId || undefined)}
+                  className="p-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg transition cursor-pointer"
+                  title="Muat Ulang Pratinjau Kamera"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                </button>
               )}
 
               <button
@@ -805,8 +922,8 @@ export function QrScannerView({
           )}
 
           {/* Scanner Viewport (no backdrop-blur over video to prevent GPU frame stutter) */}
-          <div className="relative rounded-2xl overflow-hidden bg-slate-900 min-h-[360px] flex items-center justify-center border-2 border-dashed border-slate-300">
-            <div id="qr-reader-viewport" className="w-full min-h-[360px]" />
+          <div className="relative rounded-2xl overflow-hidden bg-slate-900 min-h-[280px] flex items-center justify-center border-2 border-dashed border-slate-300">
+            <div id="qr-reader-viewport" className="w-full min-h-[280px]" />
 
             {!isScanning && !isStartingCamera && (
               <div className="absolute inset-0 z-10 bg-slate-900/95 flex items-center justify-center p-8 text-center">

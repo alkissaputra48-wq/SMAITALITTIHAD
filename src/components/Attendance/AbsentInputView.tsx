@@ -1,5 +1,6 @@
 import { useState, useMemo } from 'react';
 import { AttendanceCategory, AttendanceRecord, AttendanceStatus, Student } from '../../types';
+import { getLocalDateStr } from '../../utils/dateUtils';
 import {
   UserMinus,
   Search,
@@ -39,7 +40,7 @@ export function AbsentInputView({
   onDeleteRecord,
   onSendWhatsApp,
 }: AbsentInputViewProps) {
-  const todayStr = new Date().toISOString().split('T')[0];
+  const todayStr = getLocalDateStr();
 
   const activeCategories = useMemo(
     () => categories.filter((c) => c.isActive),

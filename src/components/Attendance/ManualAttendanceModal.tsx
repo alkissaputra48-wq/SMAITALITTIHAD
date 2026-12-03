@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { Student, AttendanceCategory, AttendanceRecord, AttendanceStatus } from '../../types';
+import { getLocalDateStr } from '../../utils/dateUtils';
 import { UserCheck, X, Save, Clock, AlertTriangle, FileText } from 'lucide-react';
 
 interface ManualAttendanceModalProps {
@@ -17,7 +18,7 @@ export function ManualAttendanceModal({
   onSaveRecord,
   onClose,
 }: ManualAttendanceModalProps) {
-  const todayStr = new Date().toISOString().split('T')[0];
+  const todayStr = getLocalDateStr();
   const nowTime = new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 
   const [studentId, setStudentId] = useState(students[0]?.id || '');

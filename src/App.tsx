@@ -20,6 +20,7 @@ import { StorageService } from './services/storage';
 import { ApiSyncService } from './services/apiSyncService';
 import { FirestoreService } from './services/firestoreService';
 import { sanitizeDocId } from './services/crypto';
+import { getLocalDateStr } from './utils/dateUtils';
 import {
   testFirestoreConnection,
   initDriveAuth,
@@ -73,7 +74,7 @@ export default function App() {
   const [driveAccessToken, setDriveAccessToken] = useState<string | null>(null);
   const [isDriveLoggingIn, setIsDriveLoggingIn] = useState<boolean>(false);
 
-  const todayStr = new Date().toISOString().split('T')[0];
+  const todayStr = getLocalDateStr();
 
   // Google Drive Auth state listener
   useEffect(() => {
@@ -307,7 +308,7 @@ export default function App() {
         classId: student.classId,
         categoryId: cat.id,
         categoryName: cat.name,
-        date: now.toISOString().split('T')[0],
+        date: getLocalDateStr(now),
         time: timeStr,
         status,
         notes:
