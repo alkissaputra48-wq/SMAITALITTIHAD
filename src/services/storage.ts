@@ -486,7 +486,10 @@ export const StorageService = {
     const saved = safeGetItem(STORAGE_KEYS.CURRENT_USER);
     if (saved) {
       try {
-        return JSON.parse(saved);
+        const parsed = JSON.parse(saved);
+        if (parsed && typeof parsed === 'object' && typeof parsed.name === 'string' && typeof parsed.role === 'string') {
+          return parsed;
+        }
       } catch {
         // fallback
       }
@@ -502,7 +505,8 @@ export const StorageService = {
     const saved = safeGetItem(STORAGE_KEYS.USERS);
     if (saved) {
       try {
-        return JSON.parse(saved);
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
       } catch {
         // fallback
       }
@@ -519,7 +523,8 @@ export const StorageService = {
     const saved = safeGetItem(STORAGE_KEYS.CATEGORIES);
     if (saved) {
       try {
-        return JSON.parse(saved);
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
       } catch {
         // fallback
       }
@@ -539,7 +544,7 @@ export const StorageService = {
         const parsed = JSON.parse(saved);
         if (Array.isArray(parsed) && parsed.length > 0) {
           // If already has XII 1 students, return them
-          const hasXii1 = parsed.some((s: Student) => s.classId === 'XII 1');
+          const hasXii1 = parsed.some((s: Student) => s && s.classId === 'XII 1');
           if (hasXii1) return parsed;
         }
       } catch {
@@ -576,7 +581,10 @@ export const StorageService = {
     const saved = safeGetItem(STORAGE_KEYS.LETTERHEAD);
     if (saved) {
       try {
-        return JSON.parse(saved);
+        const parsed = JSON.parse(saved);
+        if (parsed && typeof parsed === 'object' && typeof parsed.schoolName === 'string') {
+          return parsed;
+        }
       } catch {
         // fallback
       }
@@ -593,7 +601,10 @@ export const StorageService = {
     const saved = safeGetItem(STORAGE_KEYS.API_CONFIG);
     if (saved) {
       try {
-        return JSON.parse(saved);
+        const parsed = JSON.parse(saved);
+        if (parsed && typeof parsed === 'object' && typeof parsed.apiUrl === 'string') {
+          return parsed;
+        }
       } catch {
         // fallback
       }
@@ -620,7 +631,8 @@ export const StorageService = {
     const saved = safeGetItem(STORAGE_KEYS.SYNC_LOGS);
     if (saved) {
       try {
-        return JSON.parse(saved);
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return parsed;
       } catch {
         // fallback
       }
@@ -647,7 +659,8 @@ export const StorageService = {
     const saved = safeGetItem(STORAGE_KEYS.NOTIFICATIONS);
     if (saved) {
       try {
-        return JSON.parse(saved);
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return parsed;
       } catch {
         // fallback
       }
