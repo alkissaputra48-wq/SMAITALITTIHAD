@@ -24,6 +24,7 @@ import {
   testFirestoreConnection,
   initDriveAuth,
   googleSignInForDrive,
+  googleSignInForAdmin,
   logoutDriveAuth,
 } from './lib/firebase';
 import type { User as FirebaseUser } from 'firebase/auth';
@@ -104,13 +105,15 @@ export default function App() {
   const handleGoogleAdminLogin = useCallback(async () => {
     setIsDriveLoggingIn(true);
     try {
-      const result = await googleSignInForDrive();
-      if (result && result.user.email && result.user.emailVerified) {
-        setDriveUser(result.user);
-        setDriveAccessToken(result.accessToken);
+      const result = await googleSignInForAdmin();
+      if (result && result.email) {
+        if (result.accessToken) {
+          setDriveUser(result.user);
+          setDriveAccessToken(result.accessToken);
+        }
         return {
-          email: result.user.email,
-          accessToken: result.accessToken,
+          email: result.email,
+          accessToken: result.accessToken || '',
         };
       }
       return null;

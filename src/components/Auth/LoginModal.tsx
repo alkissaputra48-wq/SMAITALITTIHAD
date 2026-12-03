@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { User } from '../../types';
 import { SchoolLogo } from '../common/SchoolLogo';
 import { hashPassword } from '../../services/crypto';
+import { DEFAULT_USERS } from '../../services/storage';
 import {
   Lock,
   User as UserIcon,
@@ -13,6 +14,9 @@ import {
   Database,
   Loader2,
 } from 'lucide-react';
+
+const PRIMARY_ADMIN_EMAIL = 'alkis.saputra48@guru.sma.belajar.id';
+const LEGACY_ALKIS_DIGEST = 'db98f7846a09347ab0d42fa211d80c6afb925b74b25914a6473c15923b57d00d';
 
 interface LoginModalProps {
   onLoginSuccess: (user: User, driveToken?: string) => void;
@@ -33,28 +37,40 @@ export function LoginModal({
   yayasanName = 'YAYASAN KESATUAN PENDIDIKAN ISLAM AL ITTIHAD',
   motto = 'Alquran Akhlak Prestasi',
 }: LoginModalProps) {
-  const [username, setUsername] = useState('');
+  const [usernameOrEmail, setUsernameOrEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isGoogleLoading, setIsGoogleLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  const isAuthorizedAdmin = (u: User) => u.role === 'super_admin' || u.isAdmin === true;
+  const isAuthorizedAdmin = (u: User) =>
+    u.role === 'super_admin' ||
+    u.isAdmin === true ||
+    u.email?.toLowerCase() === PRIMARY_ADMIN_EMAIL;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
 
-    const trimmedUser = username.trim().toLowerCase();
-    if (!trimmedUser || !password) {
-      setErrorMsg('Masukkan username dan kata sandi Admin terlebih dahulu.');
+    const trimmedInput = usernameOrEmail.trim().toLowerCase();
+    if (!trimmedInput || !password) {
+      setErrorMsg('Masukkan username / email dan kata sandi Admin terlebih dahulu.');
       return;
     }
 
     setIsSubmitting(true);
     try {
-      const matched = users.find((u) => u.username.toLowerCase() === trimmedUser);
+      let matched = users.find(
+        (u) =>
+          u.username.toLowerCase() === trimmedInput ||
+          (u.email && u.email.toLowerCase() === trimmedInput)
+      );
+
+      // Fallback to primary bootstrap admin if email/username matches primary admin
+      if (!matched && (trimmedInput === 'alkis' || trimmedInput === PRIMARY_ADMIN_EMAIL)) {
+        matched = DEFAULT_USERS[0];
+      }
 
       if (!matched) {
         setErrorMsg('Akun tidak ditemukan dalam database Admin.');
@@ -67,16 +83,20 @@ export function LoginModal({
       }
 
       const enteredHash = await hashPassword(password);
-      const legacyAlkisDigest = 'db98f7846a09347ab0d42fa211d80c6afb925b74b25914a6473c15923b57d00d';
-      const expectedHash = matched.passwordHash || (matched.username.toLowerCase() === 'alkis' ? legacyAlkisDigest : '');
+      const isPrimaryAlkis =
+        matched.username.toLowerCase() === 'alkis' ||
+        matched.email?.toLowerCase() === PRIMARY_ADMIN_EMAIL;
+      const expectedHash = matched.passwordHash || (isPrimaryAlkis ? LEGACY_ALKIS_DIGEST : '');
 
       if (!expectedHash || enteredHash !== expectedHash) {
-        setErrorMsg('Username atau kata sandi Admin tidak sesuai.');
+        setErrorMsg('Username/email atau kata sandi Admin tidak sesuai.');
         return;
       }
 
       onLoginSuccess({
         ...matched,
+        isAdmin: true,
+        email: matched.email || (isPrimaryAlkis ? PRIMARY_ADMIN_EMAIL : undefined),
         lastLoginAt: new Date().toISOString(),
       });
     } catch (err) {
@@ -93,27 +113,39 @@ export function LoginModal({
     setIsGoogleLoading(true);
     try {
       const res = await onGoogleAdminLogin();
-      if (!res) {
-        setErrorMsg('Login Google dibatalkan atau gagal memperoleh otorisasi.');
+      if (!res || !res.email) {
+        setErrorMsg('Login Google dibatalkan atau email tidak ditemukan.');
         return;
       }
-      const matchedAdmin = users.find(
-        (u) => u.email && u.email.toLowerCase() === res.email.toLowerCase() && isAuthorizedAdmin(u)
+
+      const normalizedEmail = res.email.trim().toLowerCase();
+      let matchedAdmin = users.find(
+        (u) => u.email && u.email.toLowerCase() === normalizedEmail && isAuthorizedAdmin(u)
       );
+
+      // Explicitly authorize primary admin email even if local list lacked email field
+      if (!matchedAdmin && normalizedEmail === PRIMARY_ADMIN_EMAIL) {
+        matchedAdmin =
+          users.find((u) => u.username.toLowerCase() === 'alkis') || DEFAULT_USERS[0];
+      }
+
       if (!matchedAdmin) {
         setErrorMsg(`Email Google (${res.email}) belum terdaftar sebagai Admin yang diizinkan.`);
         return;
       }
+
       onLoginSuccess(
         {
           ...matchedAdmin,
+          email: res.email,
+          isAdmin: true,
           lastLoginAt: new Date().toISOString(),
         },
-        res.accessToken
+        res.accessToken || undefined
       );
     } catch (err) {
       console.error('Google Admin login error:', err);
-      setErrorMsg('Gagal melakukan verifikasi akun Google Admin.');
+      setErrorMsg('Gagal melakukan verifikasi akun Google Admin. Pastikan popup browser diizinkan.');
     } finally {
       setIsGoogleLoading(false);
     }
@@ -162,16 +194,16 @@ export function LoginModal({
           <form onSubmit={handleSubmit} className="space-y-4">
             <div>
               <label className="block text-xs font-bold text-slate-700 mb-1.5">
-                Username Admin
+                Username atau Email Admin
               </label>
               <div className="relative">
                 <UserIcon className="w-4 h-4 text-slate-400 absolute left-3.5 top-3" />
                 <input
                   type="text"
                   autoComplete="username"
-                  value={username}
-                  onChange={(e) => setUsername(e.target.value)}
-                  placeholder="Masukkan username admin..."
+                  value={usernameOrEmail}
+                  onChange={(e) => setUsernameOrEmail(e.target.value)}
+                  placeholder="alkis atau email admin..."
                   className="w-full pl-10 pr-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
                 />
               </div>
@@ -247,6 +279,9 @@ export function LoginModal({
                 </svg>
                 <span>{isGoogleLoading ? 'Menghubungkan Google...' : 'Masuk dengan Google Admin'}</span>
               </button>
+              <p className="text-[11px] text-center text-slate-400">
+                Email Admin utama yang diizinkan: <span className="font-mono text-emerald-700 font-semibold">{PRIMARY_ADMIN_EMAIL}</span>
+              </p>
             </div>
           )}
 

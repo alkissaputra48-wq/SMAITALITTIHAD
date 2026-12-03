@@ -40,6 +40,9 @@ const googleProvider = new GoogleAuthProvider();
 SCOPES.forEach((scope) => googleProvider.addScope(scope));
 googleProvider.setCustomParameters({ prompt: 'consent' });
 
+const adminGoogleProvider = new GoogleAuthProvider();
+adminGoogleProvider.setCustomParameters({ prompt: 'select_account' });
+
 // In-memory access token cache (never stored in localStorage/sessionStorage)
 let isSigningIn = false;
 let cachedAccessToken: string | null = null;
@@ -78,6 +81,32 @@ export const googleSignInForDrive = async (): Promise<{
     return { user: result.user, accessToken: cachedAccessToken };
   } catch (error) {
     console.error('Google Sign-In error:', error);
+    throw error;
+  } finally {
+    isSigningIn = false;
+  }
+};
+
+export const googleSignInForAdmin = async (): Promise<{
+  user: FirebaseUser;
+  email: string;
+  accessToken?: string;
+} | null> => {
+  try {
+    isSigningIn = true;
+    const result = await signInWithPopup(auth, adminGoogleProvider);
+    const credential = GoogleAuthProvider.credentialFromResult(result);
+    const email = result.user.email || result.user.providerData?.[0]?.email || '';
+    if (!email) {
+      throw new Error('Email akun Google tidak ditemukan.');
+    }
+    return {
+      user: result.user,
+      email,
+      accessToken: credential?.accessToken || undefined,
+    };
+  } catch (error) {
+    console.error('Google Admin Sign-In error:', error);
     throw error;
   } finally {
     isSigningIn = false;
