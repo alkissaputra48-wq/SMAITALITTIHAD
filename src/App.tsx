@@ -14,11 +14,12 @@ import {
   NotificationLog,
   AttendanceStatus,
   LetterheadConfig,
+  SharedUploadBatch,
 } from './types';
 import { StorageService } from './services/storage';
 import { ApiSyncService } from './services/apiSyncService';
-import { soundFx } from './services/audioService';
 import { FirestoreService } from './services/firestoreService';
+import { sanitizeDocId } from './services/crypto';
 import {
   testFirestoreConnection,
   initDriveAuth,
@@ -41,23 +42,25 @@ import { ParentNotificationCenter } from './components/Notifications/ParentNotif
 import { ApiConfigView } from './components/Sync/ApiConfigView';
 import { UserManagement } from './components/Auth/UserManagement';
 import { LoginModal } from './components/Auth/LoginModal';
+import { DatabaseManagerView } from './components/Database/DatabaseManagerView';
 
 export default function App() {
-  // Application Data States
-  const [currentUser, setCurrentUser] = useState<User>(() => StorageService.getCurrentUser());
+  // Mandatory Admin-Only Session State (held in memory only; requires admin login on entry)
+  const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [users, setUsers] = useState<User[]>(() => StorageService.getUsers());
   const [students, setStudents] = useState<Student[]>(() => StorageService.getStudents());
   const [categories, setCategories] = useState<AttendanceCategory[]>(() => StorageService.getCategories());
   const [attendanceRecords, setAttendanceRecords] = useState<AttendanceRecord[]>(() => StorageService.getAttendance());
+  const [uploads, setUploads] = useState<SharedUploadBatch[]>([]);
   const [apiConfig, setApiConfig] = useState<ApiSyncConfig>(() => StorageService.getApiConfig());
   const [syncLogs, setSyncLogs] = useState<SyncLog[]>(() => StorageService.getSyncLogs());
   const [notifications, setNotifications] = useState<NotificationLog[]>(() => StorageService.getNotifications());
   const [letterhead, setLetterhead] = useState<LetterheadConfig>(() => StorageService.getLetterhead());
 
-  // UI States
+  // Sync & UI States
+  const [isDbSyncing, setIsDbSyncing] = useState<boolean>(true);
   const [currentTab, setCurrentTab] = useState<string>('dashboard');
   const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState<boolean>(false);
-  const [isLoginModalOpen, setIsLoginModalOpen] = useState<boolean>(false);
   const [isManualModalOpen, setIsManualModalOpen] = useState<boolean>(false);
   const [selectedClassFilter, setSelectedClassFilter] = useState<string>('all');
 
@@ -66,7 +69,6 @@ export default function App() {
   const [driveAccessToken, setDriveAccessToken] = useState<string | null>(null);
   const [isDriveLoggingIn, setIsDriveLoggingIn] = useState<boolean>(false);
 
-  // Today string YYYY-MM-DD
   const todayStr = new Date().toISOString().split('T')[0];
 
   // Google Drive Auth state listener
@@ -99,21 +101,56 @@ export default function App() {
     }
   }, []);
 
+  const handleGoogleAdminLogin = useCallback(async () => {
+    setIsDriveLoggingIn(true);
+    try {
+      const result = await googleSignInForDrive();
+      if (result && result.user.email && result.user.emailVerified) {
+        setDriveUser(result.user);
+        setDriveAccessToken(result.accessToken);
+        return {
+          email: result.user.email,
+          accessToken: result.accessToken,
+        };
+      }
+      return null;
+    } finally {
+      setIsDriveLoggingIn(false);
+    }
+  }, []);
+
   const handleDriveSignOut = useCallback(async () => {
     await logoutDriveAuth();
     setDriveUser(null);
     setDriveAccessToken(null);
   }, []);
 
-  // Real-time Firestore sync & initial setup
+  // Real-time Firestore sync (single shared source of truth across all Admin sessions)
   useEffect(() => {
+    let active = true;
     testFirestoreConnection().catch(console.warn);
-    FirestoreService.initializeDatabaseIfEmpty().catch(console.warn);
+    FirestoreService.initializeDatabaseIfEmpty()
+      .catch(console.warn)
+      .finally(() => {
+        if (active) setIsDbSyncing(false);
+      });
+
+    const unsubUsers = FirestoreService.subscribeUsers((remoteUsers) => {
+      if (remoteUsers && remoteUsers.length > 0) {
+        setUsers(remoteUsers);
+        // Keep currentUser metadata in sync if updated by another admin
+        setCurrentUser((prev) => {
+          if (!prev) return null;
+          const updated = remoteUsers.find((u) => u.id === prev.id);
+          if (!updated) return null;
+          if (updated.role !== 'super_admin' && updated.isAdmin !== true) return null;
+          return updated;
+        });
+      }
+    });
 
     const unsubStudents = FirestoreService.subscribeStudents((remoteStudents) => {
-      if (remoteStudents && remoteStudents.length > 0) {
-        setStudents(remoteStudents);
-      }
+      setStudents(remoteStudents);
     });
 
     const unsubAttendance = FirestoreService.subscribeAttendance((remoteAttendance) => {
@@ -121,9 +158,11 @@ export default function App() {
     });
 
     const unsubCategories = FirestoreService.subscribeCategories((remoteCategories) => {
-      if (remoteCategories && remoteCategories.length > 0) {
-        setCategories(remoteCategories);
-      }
+      setCategories(remoteCategories);
+    });
+
+    const unsubUploads = FirestoreService.subscribeUploads((remoteUploads) => {
+      setUploads(remoteUploads);
     });
 
     const unsubLetterhead = FirestoreService.subscribeLetterhead((remoteLetterhead) => {
@@ -133,18 +172,17 @@ export default function App() {
     });
 
     return () => {
+      active = false;
+      unsubUsers();
       unsubStudents();
       unsubAttendance();
       unsubCategories();
+      unsubUploads();
       unsubLetterhead();
     };
   }, []);
 
-  // Save changes to localStorage as fallback
-  useEffect(() => {
-    StorageService.setCurrentUser(currentUser);
-  }, [currentUser]);
-
+  // Save offline mirrors to localStorage
   useEffect(() => {
     StorageService.saveUsers(users);
   }, [users]);
@@ -177,9 +215,9 @@ export default function App() {
     StorageService.saveLetterhead(letterhead);
   }, [letterhead]);
 
-  // Periodic Auto-Sync simulation if enabled
+  // Periodic Auto-Sync simulation if enabled (only while admin logged in)
   useEffect(() => {
-    if (!apiConfig.autoSyncEnabled) return;
+    if (!currentUser || !apiConfig.autoSyncEnabled) return;
 
     const intervalMinutes = apiConfig.syncIntervalMinutes || 30;
     const intervalMs = intervalMinutes * 60 * 1000;
@@ -195,27 +233,55 @@ export default function App() {
     }, intervalMs);
 
     return () => clearInterval(timer);
-  }, [apiConfig, students, attendanceRecords]);
+  }, [currentUser, apiConfig, students, attendanceRecords]);
 
-  // Total Alpa today for notification badge
   const totalAlpaToday = attendanceRecords.filter(
-    r => r.date === todayStr && r.status === 'alpa' && !r.notifiedParent
+    (r) => r.date === todayStr && r.status === 'alpa' && !r.notifiedParent
   ).length;
 
-  // Handlers with automatic cloud database sync
+  // Attendance Handlers
   const handleAddAttendance = useCallback((recordData: Omit<AttendanceRecord, 'id'>) => {
     const newRecord: AttendanceRecord = {
       ...recordData,
-      id: `att-${Date.now()}-${Math.random().toString(36).substr(2, 6)}`,
+      id: sanitizeDocId(`${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, 'att'),
     };
-
-    setAttendanceRecords(prev => [newRecord, ...prev]);
+    setAttendanceRecords((prev) => [newRecord, ...prev]);
     FirestoreService.saveAttendanceRecord(newRecord).catch(console.warn);
   }, []);
 
+  const handleBulkImportAttendance = useCallback(
+    async (imported: Omit<AttendanceRecord, 'id'>[], fileName = 'upload_presensi.xlsx') => {
+      if (!currentUser || imported.length === 0) return;
+      const batchId = sanitizeDocId(`${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, 'upl-att');
+      const newRecords: AttendanceRecord[] = imported.map((rec, idx) => ({
+        ...rec,
+        id: sanitizeDocId(`${rec.studentNis}-${rec.date}-${idx}-${Date.now()}`, 'att'),
+        uploadBatchId: batchId,
+      }));
+
+      setAttendanceRecords((prev) => [...newRecords, ...prev]);
+      await FirestoreService.batchSaveAttendanceRecords(newRecords).catch(console.warn);
+
+      const batchLog: SharedUploadBatch = {
+        id: batchId,
+        title: `Upload Presensi Excel (${newRecords.length} data)`,
+        fileName,
+        dataType: 'attendance',
+        recordCount: newRecords.length,
+        targetIds: newRecords.map((r) => r.id).slice(0, 950),
+        uploadedBy: currentUser.username,
+        uploadedByName: currentUser.name,
+        uploadedAt: new Date().toISOString(),
+        notes: `Import massal ${newRecords.length} catatan kehadiran ke database bersama.`,
+      };
+      await FirestoreService.saveUploadBatch(batchLog).catch(console.warn);
+    },
+    [currentUser]
+  );
+
   const handleUpdateStatus = useCallback((recordId: string, newStatus: AttendanceStatus, notes?: string) => {
-    setAttendanceRecords(prev =>
-      prev.map(r => {
+    setAttendanceRecords((prev) =>
+      prev.map((r) => {
         if (r.id === recordId) {
           const updated: AttendanceRecord = {
             ...r,
@@ -232,8 +298,14 @@ export default function App() {
   }, []);
 
   const handleDeleteRecord = useCallback((recordId: string) => {
-    setAttendanceRecords(prev => prev.filter(r => r.id !== recordId));
+    setAttendanceRecords((prev) => prev.filter((r) => r.id !== recordId));
     FirestoreService.deleteAttendanceRecord(recordId).catch(console.warn);
+  }, []);
+
+  const handleDeleteRecordsBulk = useCallback(async (recordIds: string[]) => {
+    const idSet = new Set(recordIds);
+    setAttendanceRecords((prev) => prev.filter((r) => !idSet.has(r.id)));
+    await FirestoreService.deleteAttendanceByIds(recordIds).catch(console.warn);
   }, []);
 
   const handleClearAllAttendance = useCallback(async () => {
@@ -242,21 +314,22 @@ export default function App() {
     await FirestoreService.clearAttendanceData().catch(console.warn);
   }, []);
 
+  // Student Handlers
   const handleAddStudent = useCallback((data: Omit<Student, 'id' | 'qrCodeData' | 'createdDate'>) => {
     const newStudent: Student = {
       ...data,
-      id: `std-${Date.now()}`,
+      id: sanitizeDocId(`${data.nis}-${Date.now()}`, 'std'),
       qrCodeData: `SMAIT-${data.nis}-${data.nisn}`,
       createdDate: new Date().toISOString().split('T')[0],
     };
 
-    setStudents(prev => [newStudent, ...prev]);
+    setStudents((prev) => [newStudent, ...prev]);
     FirestoreService.saveStudent(newStudent).catch(console.warn);
   }, []);
 
   const handleUpdateStudent = useCallback((id: string, data: Partial<Student>) => {
-    setStudents(prev =>
-      prev.map(s => {
+    setStudents((prev) =>
+      prev.map((s) => {
         if (s.id === id) {
           const updated: Student = { ...s, ...data };
           if (data.nis || data.nisn) {
@@ -271,38 +344,122 @@ export default function App() {
   }, []);
 
   const handleDeleteStudent = useCallback((id: string) => {
-    setStudents(prev => prev.filter(s => s.id !== id));
-    setAttendanceRecords(prev => prev.filter(r => r.studentId !== id));
+    setStudents((prev) => prev.filter((s) => s.id !== id));
+    setAttendanceRecords((prev) => prev.filter((r) => r.studentId !== id));
     FirestoreService.deleteStudent(id).catch(console.warn);
   }, []);
 
-  const handleBulkImportStudents = useCallback((imported: Omit<Student, 'id' | 'qrCodeData' | 'createdDate'>[]) => {
-    const today = new Date().toISOString().split('T')[0];
-    const newStudents: Student[] = imported.map((data, idx) => ({
-      ...data,
-      id: `std-bulk-${Date.now()}-${idx}`,
-      qrCodeData: `SMAIT-${data.nis}-${data.nisn}`,
-      createdDate: today,
-    }));
-
-    setStudents(prev => [...newStudents, ...prev]);
-    newStudents.forEach(st => {
-      FirestoreService.saveStudent(st).catch(console.warn);
-    });
+  const handleDeleteStudentsBulk = useCallback(async (ids: string[]) => {
+    const idSet = new Set(ids);
+    setStudents((prev) => prev.filter((s) => !idSet.has(s.id)));
+    setAttendanceRecords((prev) => prev.filter((r) => !idSet.has(r.studentId)));
+    await FirestoreService.deleteStudentsByIds(ids).catch(console.warn);
   }, []);
 
+  const handleDeleteStudentsByClass = useCallback(
+    async (classId: string) => {
+      const targetIds = students.filter((s) => s.classId === classId).map((s) => s.id);
+      if (targetIds.length === 0) return;
+      await handleDeleteStudentsBulk(targetIds);
+    },
+    [students, handleDeleteStudentsBulk]
+  );
+
+  const handleClearAllStudents = useCallback(async () => {
+    setStudents([]);
+    setAttendanceRecords([]);
+    await FirestoreService.clearStudentsData().catch(console.warn);
+  }, []);
+
+  const handleBulkImportStudents = useCallback(
+    async (
+      imported: Omit<Student, 'id' | 'qrCodeData' | 'createdDate'>[],
+      fileName = 'upload_siswa.xlsx'
+    ) => {
+      if (!currentUser || imported.length === 0) return;
+      const today = new Date().toISOString().split('T')[0];
+      const batchId = sanitizeDocId(`${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, 'upl-std');
+
+      // Upsert by matching existing NIS if present, otherwise deterministic sanitized ID
+      const existingByNis = new Map(students.map((s) => [s.nis.trim(), s]));
+      const upserted: Student[] = imported.map((data) => {
+        const existing = existingByNis.get(data.nis.trim());
+        const id = existing ? existing.id : sanitizeDocId(data.nis, 'std');
+        return {
+          ...data,
+          id,
+          qrCodeData: `SMAIT-${data.nis}-${data.nisn}`,
+          createdDate: existing?.createdDate || today,
+          uploadBatchId: batchId,
+        };
+      });
+
+      const upsertMap = new Map(upserted.map((s) => [s.id, s]));
+      setStudents((prev) => {
+        const remaining = prev.filter((s) => !upsertMap.has(s.id));
+        return [...upserted, ...remaining];
+      });
+
+      await FirestoreService.batchSaveStudents(upserted).catch(console.warn);
+
+      const batchLog: SharedUploadBatch = {
+        id: batchId,
+        title: `Upload Master Siswa (${upserted.length} santri)`,
+        fileName,
+        dataType: 'students',
+        recordCount: upserted.length,
+        targetIds: upserted.map((s) => s.id).slice(0, 950),
+        uploadedBy: currentUser.username,
+        uploadedByName: currentUser.name,
+        uploadedAt: new Date().toISOString(),
+        notes: `Sinkronisasi massal ${upserted.length} data siswa ke database bersama.`,
+      };
+      await FirestoreService.saveUploadBatch(batchLog).catch(console.warn);
+    },
+    [currentUser, students]
+  );
+
+  // Shared Note / Upload Log Handlers
+  const handleCreateSharedNote = useCallback(
+    async (title: string, notes: string) => {
+      if (!currentUser) return;
+      const noteBatch: SharedUploadBatch = {
+        id: sanitizeDocId(`${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, 'upl-doc'),
+        title,
+        fileName: 'catatan-admin-bersama',
+        dataType: 'document',
+        recordCount: 1,
+        targetIds: [],
+        uploadedBy: currentUser.username,
+        uploadedByName: currentUser.name,
+        uploadedAt: new Date().toISOString(),
+        notes,
+      };
+      await FirestoreService.saveUploadBatch(noteBatch).catch(console.warn);
+    },
+    [currentUser]
+  );
+
+  const handleDeleteUploadBatch = useCallback(
+    async (batch: SharedUploadBatch, removeLinkedRecords: boolean) => {
+      await FirestoreService.deleteUploadBatch(batch, removeLinkedRecords).catch(console.warn);
+    },
+    []
+  );
+
+  // Category Handlers
   const handleAddCategory = useCallback((cat: Omit<AttendanceCategory, 'id'>) => {
     const newCat: AttendanceCategory = {
       ...cat,
-      id: `cat-${Date.now()}`,
+      id: sanitizeDocId(`${cat.code}-${Date.now()}`, 'cat'),
     };
-    setCategories(prev => [...prev, newCat]);
+    setCategories((prev) => [...prev, newCat]);
     FirestoreService.saveCategory(newCat).catch(console.warn);
   }, []);
 
   const handleUpdateCategory = useCallback((id: string, data: Partial<AttendanceCategory>) => {
-    setCategories(prev =>
-      prev.map(c => {
+    setCategories((prev) =>
+      prev.map((c) => {
         if (c.id === id) {
           const updated = { ...c, ...data };
           FirestoreService.saveCategory(updated).catch(console.warn);
@@ -314,33 +471,33 @@ export default function App() {
   }, []);
 
   const handleDeleteCategory = useCallback((id: string) => {
-    setCategories(prev => prev.filter(c => c.id !== id));
+    setCategories((prev) => prev.filter((c) => c.id !== id));
     FirestoreService.deleteCategory(id).catch(console.warn);
   }, []);
 
+  // Letterhead Handler
   const handleUpdateLetterhead = useCallback((newConfig: LetterheadConfig) => {
     setLetterhead(newConfig);
     FirestoreService.saveLetterhead(newConfig).catch(console.warn);
   }, []);
 
+  // WhatsApp Handlers
   const handleSendSingleWhatsApp = useCallback((record: AttendanceRecord) => {
     const updated: AttendanceRecord = {
       ...record,
       notifiedParent: true,
       parentNotifiedAt: new Date().toLocaleString('id-ID'),
     };
-    setAttendanceRecords(prev =>
-      prev.map(r => (r.id === record.id ? updated : r))
-    );
+    setAttendanceRecords((prev) => prev.map((r) => (r.id === record.id ? updated : r)));
     FirestoreService.saveAttendanceRecord(updated).catch(console.warn);
   }, []);
 
   const handleSendBatchWhatsApp = useCallback((records: AttendanceRecord[]) => {
-    const ids = new Set(records.map(r => r.id));
+    const ids = new Set(records.map((r) => r.id));
     const nowStr = new Date().toLocaleString('id-ID');
 
-    setAttendanceRecords(prev =>
-      prev.map(r => {
+    setAttendanceRecords((prev) =>
+      prev.map((r) => {
         if (ids.has(r.id)) {
           const updated: AttendanceRecord = { ...r, notifiedParent: true, parentNotifiedAt: nowStr };
           FirestoreService.saveAttendanceRecord(updated).catch(console.warn);
@@ -350,22 +507,71 @@ export default function App() {
       })
     );
 
-    // Simulate opening bulk notification summary
-    alert(`Berhasil mengirimkan ${records.length} pesan pemberitahuan WhatsApp ke seluruh wali siswa.`);
+    alert(`Berhasil menandai ${records.length} pesan pemberitahuan WhatsApp ke wali siswa.`);
+  }, []);
+
+  // Admin Account Management (Synced to Firestore)
+  const handleAddUser = useCallback(async (newUser: User) => {
+    setUsers((prev) => [...prev, newUser]);
+    await FirestoreService.saveUser(newUser).catch(console.warn);
+  }, []);
+
+  const handleUpdateUser = useCallback(async (id: string, data: Partial<User>) => {
+    let updatedObj: User | undefined;
+    setUsers((prev) =>
+      prev.map((u) => {
+        if (u.id === id) {
+          updatedObj = { ...u, ...data };
+          return updatedObj;
+        }
+        return u;
+      })
+    );
+    if (updatedObj) {
+      await FirestoreService.saveUser(updatedObj).catch(console.warn);
+    }
+  }, []);
+
+  const handleDeleteUser = useCallback(async (id: string) => {
+    setUsers((prev) => prev.filter((u) => u.id !== id));
+    await FirestoreService.deleteUser(id).catch(console.warn);
   }, []);
 
   const handleResetSystemData = useCallback(async () => {
+    await FirestoreService.resetDatabaseToFactory().catch(console.warn);
     const seeded = StorageService.resetToDefault();
-    setUsers(seeded.users);
-    setCurrentUser(seeded.users[0]);
     setCategories(seeded.categories);
     setStudents(seeded.students);
-    const newRecords = StorageService.getAttendance();
-    setAttendanceRecords(newRecords);
+    setAttendanceRecords([]);
     setLetterhead(seeded.letterhead);
-    await FirestoreService.clearAttendanceData().catch(console.warn);
-    alert('Sistem berhasil diatur ulang ke data awal SMA IT AL ITTIHAD (data presensi bersih).');
+    alert('Database Cloud berhasil dipulihkan ke data awal SMA IT AL ITTIHAD (29 santri XII 1, presensi bersih).');
   }, []);
+
+  const handleLogout = useCallback(() => {
+    setCurrentUser(null);
+    setCurrentTab('dashboard');
+  }, []);
+
+  // Enforce Admin-Only Authentication Gate before displaying any system data
+  if (!currentUser) {
+    return (
+      <LoginModal
+        users={users}
+        isDbSyncing={isDbSyncing}
+        schoolName={letterhead.schoolName}
+        yayasanName={letterhead.yayasanName}
+        motto={letterhead.motto}
+        onGoogleAdminLogin={handleGoogleAdminLogin}
+        onLoginSuccess={(loggedAdmin, driveToken) => {
+          setCurrentUser(loggedAdmin);
+          if (driveToken) {
+            setDriveAccessToken(driveToken);
+          }
+          FirestoreService.saveUser(loggedAdmin).catch(console.warn);
+        }}
+      />
+    );
+  }
 
   return (
     <div className="min-h-screen bg-slate-100 flex flex-col font-sans">
@@ -375,8 +581,8 @@ export default function App() {
         apiConfig={apiConfig}
         onOpenScanner={() => setCurrentTab('scanner')}
         onOpenSync={() => setCurrentTab('sync')}
-        onLogout={() => setIsLoginModalOpen(true)}
-        onToggleSidebarMobile={() => setIsMobileSidebarOpen(prev => !prev)}
+        onLogout={handleLogout}
+        onToggleSidebarMobile={() => setIsMobileSidebarOpen((prev) => !prev)}
       />
 
       <div className="flex flex-1">
@@ -414,7 +620,7 @@ export default function App() {
           {currentTab === 'scanner' && (
             <QrScannerView
               students={students}
-              categories={categories.filter(c => c.isActive)}
+              categories={categories.filter((c) => c.isActive)}
               attendanceRecords={attendanceRecords}
               onAddAttendance={handleAddAttendance}
               currentUserRole={currentUser.name}
@@ -430,8 +636,10 @@ export default function App() {
               userRole={currentUser.role}
               initialClassFilter={selectedClassFilter}
               onAddRecord={handleAddAttendance}
+              onBulkImportRecords={handleBulkImportAttendance}
               onUpdateStatus={handleUpdateStatus}
               onDeleteRecord={handleDeleteRecord}
+              onDeleteRecordsBulk={handleDeleteRecordsBulk}
               onSendWhatsApp={handleSendSingleWhatsApp}
               onClearAttendance={handleClearAllAttendance}
             />
@@ -446,6 +654,25 @@ export default function App() {
               onUpdateLetterhead={handleUpdateLetterhead}
               driveAccessToken={driveAccessToken}
               onOpenDriveTab={() => setCurrentTab('drive')}
+            />
+          )}
+
+          {currentTab === 'database' && (
+            <DatabaseManagerView
+              students={students}
+              attendanceRecords={attendanceRecords}
+              categories={categories}
+              users={users}
+              uploads={uploads}
+              currentUser={currentUser}
+              onBulkImportStudents={handleBulkImportStudents}
+              onBulkImportAttendance={handleBulkImportAttendance}
+              onCreateSharedNote={handleCreateSharedNote}
+              onDeleteUploadBatch={handleDeleteUploadBatch}
+              onDeleteStudentsByClass={handleDeleteStudentsByClass}
+              onClearAllStudents={handleClearAllStudents}
+              onClearAllAttendance={handleClearAllAttendance}
+              onResetFactoryDatabase={handleResetSystemData}
             />
           )}
 
@@ -471,6 +698,7 @@ export default function App() {
               onAddStudent={handleAddStudent}
               onUpdateStudent={handleUpdateStudent}
               onDeleteStudent={handleDeleteStudent}
+              onDeleteStudentsBulk={handleDeleteStudentsBulk}
               onBulkImport={handleBulkImportStudents}
               userRole={currentUser.role}
             />
@@ -515,11 +743,10 @@ export default function App() {
             <UserManagement
               users={users}
               currentUser={currentUser}
-              onAddUser={(u) => setUsers(prev => [...prev, u])}
-              onUpdateUser={(id, data) => setUsers(prev => prev.map(u => u.id === id ? { ...u, ...data } : u))}
-              onDeleteUser={(id) => setUsers(prev => prev.filter(u => u.id !== id))}
+              onAddUser={handleAddUser}
+              onUpdateUser={handleUpdateUser}
+              onDeleteUser={handleDeleteUser}
               onResetSystemData={handleResetSystemData}
-              onSwitchUser={(u) => setCurrentUser(u)}
               onClearAttendance={handleClearAllAttendance}
             />
           )}
@@ -530,23 +757,12 @@ export default function App() {
       {isManualModalOpen && (
         <ManualAttendanceModal
           students={students}
-          categories={categories.filter(c => c.isActive)}
+          categories={categories.filter((c) => c.isActive)}
           currentUserId={currentUser.name}
           onSaveRecord={handleAddAttendance}
           onClose={() => setIsManualModalOpen(false)}
         />
       )}
-
-      {/* Login & Switch User Modal */}
-      <LoginModal
-        isOpen={isLoginModalOpen}
-        users={users}
-        onLoginSuccess={(u) => {
-          setCurrentUser(u);
-          setIsLoginModalOpen(false);
-        }}
-        onClose={() => setIsLoginModalOpen(false)}
-      />
     </div>
   );
 }

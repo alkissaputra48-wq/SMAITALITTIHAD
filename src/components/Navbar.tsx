@@ -157,10 +157,10 @@ export function Navbar({
                       setIsDropdownOpen(false);
                       onLogout();
                     }}
-                    className="w-full text-left px-3 py-2 rounded-xl text-rose-600 hover:bg-rose-50 flex items-center gap-2 transition font-medium"
+                    className="w-full text-left px-3 py-2 rounded-xl text-rose-600 hover:bg-rose-50 flex items-center gap-2 transition font-medium cursor-pointer"
                   >
                     <LogOut className="w-4 h-4" />
-                    <span>Keluar / Ganti Akun</span>
+                    <span>Keluar Portal Admin</span>
                   </button>
                 </div>
               </div>

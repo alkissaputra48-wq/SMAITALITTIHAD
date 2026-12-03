@@ -2,18 +2,15 @@ import { useState, useMemo } from 'react';
 import { AttendanceRecord, AttendanceCategory, Student, AttendanceStatus } from '../../types';
 import { ExportService } from '../../services/exportService';
 import { ManualAttendanceModal } from './ManualAttendanceModal';
+import { BulkAttendanceImportModal } from './BulkAttendanceImportModal';
 import {
   Calendar,
-  Filter,
   Search,
   Download,
   Plus,
   Send,
   Trash2,
-  CheckCircle,
   Clock,
-  QrCode,
-  UserCheck,
   FileSpreadsheet,
 } from 'lucide-react';
 
@@ -25,8 +22,10 @@ interface AttendanceTableProps {
   userRole: string;
   initialClassFilter?: string;
   onAddRecord: (record: Omit<AttendanceRecord, 'id'>) => void;
+  onBulkImportRecords?: (records: Omit<AttendanceRecord, 'id'>[], fileName?: string) => void;
   onUpdateStatus: (recordId: string, newStatus: AttendanceStatus, notes?: string) => void;
   onDeleteRecord: (recordId: string) => void;
+  onDeleteRecordsBulk?: (recordIds: string[]) => void;
   onSendWhatsApp: (record: AttendanceRecord) => void;
   onClearAttendance?: () => void;
 }
@@ -36,11 +35,12 @@ export function AttendanceTable({
   students,
   categories,
   currentUserId,
-  userRole,
   initialClassFilter = 'all',
   onAddRecord,
+  onBulkImportRecords,
   onUpdateStatus,
   onDeleteRecord,
+  onDeleteRecordsBulk,
   onSendWhatsApp,
   onClearAttendance,
 }: AttendanceTableProps) {
@@ -51,8 +51,10 @@ export function AttendanceTable({
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
 
   const [isManualModalOpen, setIsManualModalOpen] = useState(false);
+  const [isBulkImportOpen, setIsBulkImportOpen] = useState(false);
 
   // Extract unique classes
   const classes = useMemo(() => {
@@ -76,6 +78,42 @@ export function AttendanceTable({
     });
   }, [records, dateFilter, classFilter, categoryFilter, statusFilter, searchQuery]);
 
+  const allFilteredSelected =
+    filteredRecords.length > 0 && filteredRecords.every((r) => selectedIds.has(r.id));
+
+  const toggleSelectAllFiltered = () => {
+    const next = new Set(selectedIds);
+    if (allFilteredSelected) {
+      filteredRecords.forEach((r) => next.delete(r.id));
+    } else {
+      filteredRecords.forEach((r) => next.add(r.id));
+    }
+    setSelectedIds(next);
+  };
+
+  const toggleSelectOne = (id: string) => {
+    const next = new Set(selectedIds);
+    if (next.has(id)) {
+      next.delete(id);
+    } else {
+      next.add(id);
+    }
+    setSelectedIds(next);
+  };
+
+  const handleBulkDelete = () => {
+    if (selectedIds.size === 0) return;
+    const ids = Array.from(selectedIds);
+    if (window.confirm(`Hapus ${ids.length} catatan presensi terpilih dari database bersama?`)) {
+      if (onDeleteRecordsBulk) {
+        onDeleteRecordsBulk(ids);
+      } else {
+        ids.forEach((id) => onDeleteRecord(id));
+      }
+      setSelectedIds(new Set());
+    }
+  };
+
   return (
     <div className="space-y-6">
       {/* Top Header */}
@@ -86,20 +124,31 @@ export function AttendanceTable({
           </span>
           <h2 className="text-xl font-bold text-slate-900 mt-1">Riwayat & Daftar Kehadiran</h2>
           <p className="text-slate-500 text-xs mt-0.5">
-            Menampilkan data kehadiran per sesi, sholat berjamaah, dan kegiatan ekstrakurikuler.
+            Menampilkan data kehadiran per sesi, sholat berjamaah, dan kegiatan ekstrakurikuler (tersinkron Cloud).
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {userRole === 'super_admin' && onClearAttendance && records.length > 0 && (
+          {selectedIds.size > 0 && (
+            <button
+              onClick={handleBulkDelete}
+              className="flex items-center gap-1.5 px-3 py-2 bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs rounded-xl shadow-sm transition cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>Hapus Terpilih ({selectedIds.size})</span>
+            </button>
+          )}
+
+          {onClearAttendance && records.length > 0 && (
             <button
               onClick={() => {
-                if (window.confirm('Kosongkan semua riwayat presensi? Tindakan ini akan menghapus seluruh data presensi di cloud & lokal sehingga data kembali kosong.')) {
+                if (window.confirm('Kosongkan semua riwayat presensi? Tindakan ini akan menghapus seluruh data presensi di cloud sehingga data kembali kosong.')) {
                   onClearAttendance();
+                  setSelectedIds(new Set());
                 }
               }}
-              title="Bersihkan semua log presensi dummy / uji coba"
-              className="flex items-center gap-1.5 px-3 py-2 bg-rose-50 hover:bg-rose-100 text-rose-700 font-semibold text-xs rounded-xl border border-rose-200 transition"
+              title="Bersihkan semua log presensi"
+              className="flex items-center gap-1.5 px-3 py-2 bg-rose-50 hover:bg-rose-100 text-rose-700 font-semibold text-xs rounded-xl border border-rose-200 transition cursor-pointer"
             >
               <Trash2 className="w-3.5 h-3.5 text-rose-600" />
               <span>Kosongkan Presensi</span>
@@ -108,15 +157,25 @@ export function AttendanceTable({
 
           <button
             onClick={() => ExportService.exportAttendanceToExcel(filteredRecords, `Presensi_${dateFilter || 'Semua'}`)}
-            className="flex items-center gap-1.5 px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold text-xs rounded-xl transition"
+            className="flex items-center gap-1.5 px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold text-xs rounded-xl transition cursor-pointer"
           >
             <Download className="w-4 h-4 text-emerald-700" />
             <span>Export Excel</span>
           </button>
 
+          {onBulkImportRecords && (
+            <button
+              onClick={() => setIsBulkImportOpen(true)}
+              className="flex items-center gap-1.5 px-3.5 py-2 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 font-semibold text-xs rounded-xl border border-emerald-200 transition cursor-pointer"
+            >
+              <FileSpreadsheet className="w-4 h-4 text-emerald-600" />
+              <span>Upload Excel</span>
+            </button>
+          )}
+
           <button
             onClick={() => setIsManualModalOpen(true)}
-            className="flex items-center gap-1.5 px-4 py-2 bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-xs rounded-xl shadow-sm transition active:scale-95"
+            className="flex items-center gap-1.5 px-4 py-2 bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-xs rounded-xl shadow-sm transition active:scale-95 cursor-pointer"
           >
             <Plus className="w-4 h-4" />
             <span>Tambah Presensi Manual</span>
@@ -217,9 +276,19 @@ export function AttendanceTable({
 
         {/* Quick filter resets */}
         <div className="flex items-center justify-between pt-2 border-t border-slate-100 text-xs">
-          <span className="text-slate-500 font-medium">
-            Ditemukan: <b className="text-emerald-700">{filteredRecords.length}</b> data catatan presensi
-          </span>
+          <div className="flex items-center gap-3">
+            <span className="text-slate-500 font-medium">
+              Ditemukan: <b className="text-emerald-700">{filteredRecords.length}</b> data catatan presensi
+            </span>
+            {dateFilter && (
+              <button
+                onClick={() => setDateFilter('')}
+                className="text-blue-700 hover:underline font-semibold"
+              >
+                Tampilkan Semua Tanggal
+              </button>
+            )}
+          </div>
 
           {(classFilter !== 'all' || categoryFilter !== 'all' || statusFilter !== 'all' || searchQuery) && (
             <button
@@ -243,7 +312,16 @@ export function AttendanceTable({
           <table className="w-full text-left text-sm">
             <thead className="bg-slate-50/80 text-slate-700 text-xs font-bold uppercase tracking-wider border-b border-slate-200">
               <tr>
-                <th className="py-3.5 px-4 text-center">No</th>
+                <th className="py-3.5 px-3 text-center w-10">
+                  <input
+                    type="checkbox"
+                    checked={allFilteredSelected}
+                    onChange={toggleSelectAllFiltered}
+                    className="w-4 h-4 accent-emerald-600 rounded cursor-pointer"
+                    title="Pilih semua baris tampil"
+                  />
+                </th>
+                <th className="py-3.5 px-3 text-center">No</th>
                 <th className="py-3.5 px-4">Nama Siswa & NIS</th>
                 <th className="py-3.5 px-4">Kelas</th>
                 <th className="py-3.5 px-4">Kategori Sesi</th>
@@ -255,8 +333,16 @@ export function AttendanceTable({
             </thead>
             <tbody className="divide-y divide-slate-100 text-slate-700">
               {filteredRecords.map((record, idx) => (
-                <tr key={record.id} className="hover:bg-slate-50/70 transition">
-                  <td className="py-3 px-4 text-center text-xs font-mono text-slate-400">
+                <tr key={record.id} className={`hover:bg-slate-50/70 transition ${selectedIds.has(record.id) ? 'bg-rose-50/40' : ''}`}>
+                  <td className="py-3 px-3 text-center">
+                    <input
+                      type="checkbox"
+                      checked={selectedIds.has(record.id)}
+                      onChange={() => toggleSelectOne(record.id)}
+                      className="w-4 h-4 accent-emerald-600 rounded cursor-pointer"
+                    />
+                  </td>
+                  <td className="py-3 px-3 text-center text-xs font-mono text-slate-400">
                     {idx + 1}
                   </td>
                   <td className="py-3 px-4">
@@ -267,7 +353,7 @@ export function AttendanceTable({
                       <div>
                         <p className="font-bold text-slate-900 leading-tight">{record.studentName}</p>
                         <p className="text-[11px] font-mono text-slate-400 mt-0.5">
-                          NIS: {record.studentNis}
+                          NIS: {record.studentNis} • {record.date}
                         </p>
                       </div>
                     </div>
@@ -331,19 +417,17 @@ export function AttendanceTable({
                         </button>
                       )}
 
-                      {userRole === 'super_admin' && (
-                        <button
-                          onClick={() => {
-                            if (window.confirm('Hapus catatan presensi ini?')) {
-                              onDeleteRecord(record.id);
-                            }
-                          }}
-                          title="Hapus Catatan"
-                          className="p-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 transition"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      )}
+                      <button
+                        onClick={() => {
+                          if (window.confirm('Hapus catatan presensi ini dari database?')) {
+                            onDeleteRecord(record.id);
+                          }
+                        }}
+                        title="Hapus Catatan"
+                        className="p-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 transition cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
                     </div>
                   </td>
                 </tr>
@@ -351,7 +435,7 @@ export function AttendanceTable({
 
               {filteredRecords.length === 0 && (
                 <tr>
-                  <td colSpan={8} className="py-12 text-center text-slate-400">
+                  <td colSpan={9} className="py-12 text-center text-slate-400">
                     <Calendar className="w-10 h-10 mx-auto mb-2 text-slate-300" />
                     <p className="font-medium text-sm">Tidak ada catatan presensi yang sesuai dengan filter.</p>
                   </td>
@@ -372,6 +456,21 @@ export function AttendanceTable({
           onClose={() => setIsManualModalOpen(false)}
         />
       )}
+
+      {/* Bulk Excel Attendance Upload Modal */}
+      {isBulkImportOpen && onBulkImportRecords && (
+        <BulkAttendanceImportModal
+          students={students}
+          categories={categories}
+          currentUserId={currentUserId}
+          onImport={(rows, fileName) => {
+            onBulkImportRecords(rows, fileName);
+            setIsBulkImportOpen(false);
+          }}
+          onClose={() => setIsBulkImportOpen(false)}
+        />
+      )}
     </div>
   );
 }
+

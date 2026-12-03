@@ -1,32 +1,97 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
     function isValidId(id) {
-      return id is string && id.size() > 0 && id.size() <= 128;
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function isValidStudent(data) {
+      return data.id is string && data.id.size() > 0 && data.id.size() <= 128
+        && data.nis is string && data.nis.size() > 0 && data.nis.size() <= 30
+        && data.name is string && data.name.size() > 0 && data.name.size() <= 150
+        && data.classId is string && data.classId.size() > 0 && data.classId.size() <= 50
+        && data.status in ['aktif', 'nonaktif', 'mutasi'];
+    }
+
+    function isValidAttendance(data) {
+      return data.id is string && data.id.size() > 0 && data.id.size() <= 128
+        && data.studentId is string && data.studentId.size() > 0 && data.studentId.size() <= 128
+        && data.categoryId is string && data.categoryId.size() > 0 && data.categoryId.size() <= 128
+        && data.date is string && data.date.size() > 0 && data.date.size() <= 30
+        && data.status in ['hadir', 'terlambat', 'izin', 'sakit', 'alpa'];
+    }
+
+    function isValidCategory(data) {
+      return data.id is string && data.id.size() > 0 && data.id.size() <= 128
+        && data.name is string && data.name.size() > 0 && data.name.size() <= 150
+        && data.code is string && data.code.size() > 0 && data.code.size() <= 30;
+    }
+
+    function isValidAdminUser(data) {
+      return data.id is string && data.id.size() > 0 && data.id.size() <= 128
+        && data.username is string && data.username.size() > 0 && data.username.size() <= 64
+        && data.name is string && data.name.size() > 0 && data.name.size() <= 150
+        && data.role in ['super_admin', 'guru', 'staf_tu'];
+    }
+
+    function isValidUploadBatch(data) {
+      return data.id is string && data.id.size() > 0 && data.id.size() <= 128
+        && data.title is string && data.title.size() > 0 && data.title.size() <= 200
+        && data.fileName is string && data.fileName.size() > 0 && data.fileName.size() <= 200
+        && data.dataType in ['students', 'attendance', 'document']
+        && data.uploadedBy is string && data.uploadedBy.size() > 0 && data.uploadedBy.size() <= 100
+        && (!('targetIds' in data) || (data.targetIds is list && data.targetIds.size() <= 1000));
     }
 
     // Students collection: Master student records
     match /students/{studentId} {
       allow get: if isValidId(studentId);
       allow list: if true;
-      allow create, update, delete: if isValidId(studentId);
+      allow create, update: if isValidId(studentId) && isValidStudent(incoming());
+      allow delete: if isValidId(studentId);
     }
 
     // Attendance records collection: Real-time presence logs
     match /attendance/{recordId} {
       allow get: if isValidId(recordId);
       allow list: if true;
-      allow create, update, delete: if isValidId(recordId);
+      allow create, update: if isValidId(recordId) && isValidAttendance(incoming());
+      allow delete: if isValidId(recordId);
     }
 
     // Categories collection: Session schedules (Pagi, Dzuhur, Ashar, Ekskul)
     match /categories/{categoryId} {
       allow get: if isValidId(categoryId);
       allow list: if true;
-      allow create, update, delete: if isValidId(categoryId);
+      allow create, update: if isValidId(categoryId) && isValidCategory(incoming());
+      allow delete: if isValidId(categoryId);
     }
 
-    // Settings collection: Kop surat, school identity, system configuration
+    // Admin users collection: Synced admin credentials (SHA-256 hashed)
+    match /users/{userId} {
+      allow get: if isValidId(userId);
+      allow list: if true;
+      allow create, update: if isValidId(userId) && isValidAdminUser(incoming());
+      allow delete: if isValidId(userId);
+    }
+
+    // Shared upload batches collection: Synced Excel / data upload records
+    match /uploads/{uploadId} {
+      allow get: if isValidId(uploadId);
+      allow list: if true;
+      allow create, update: if isValidId(uploadId) && isValidUploadBatch(incoming());
+      allow delete: if isValidId(uploadId);
+    }
+
+    // Settings collection: Kop surat, school identity, system initialization flag
     match /settings/{settingId} {
       allow get: if isValidId(settingId);
       allow list: if true;

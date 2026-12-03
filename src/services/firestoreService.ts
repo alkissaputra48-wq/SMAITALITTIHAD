@@ -5,6 +5,10 @@ import {
   deleteDoc,
   onSnapshot,
   getDocs,
+  getDoc,
+  writeBatch,
+  query,
+  where,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import {
@@ -12,11 +16,14 @@ import {
   AttendanceRecord,
   AttendanceCategory,
   LetterheadConfig,
+  User,
+  SharedUploadBatch,
 } from '../types';
 import {
   STUDENTS_XII_1,
   DEFAULT_CATEGORIES,
   DEFAULT_LETTERHEAD,
+  DEFAULT_USERS,
 } from './storage';
 
 const COLLECTIONS = {
@@ -24,41 +31,99 @@ const COLLECTIONS = {
   ATTENDANCE: 'attendance',
   CATEGORIES: 'categories',
   SETTINGS: 'settings',
+  USERS: 'users',
+  UPLOADS: 'uploads',
 };
+
+function stripUndefined<T>(obj: T): T {
+  if (obj === null || typeof obj !== 'object') return obj;
+  if (Array.isArray(obj)) {
+    return obj.map((item) => stripUndefined(item)) as unknown as T;
+  }
+  const result: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(obj as Record<string, unknown>)) {
+    if (value !== undefined) {
+      result[key] = stripUndefined(value);
+    }
+  }
+  return result as T;
+}
+
+async function commitBatchedWrites(
+  operations: Array<{ type: 'set'; ref: ReturnType<typeof doc>; data: unknown } | { type: 'delete'; ref: ReturnType<typeof doc> }>
+): Promise<void> {
+  const CHUNK_SIZE = 400;
+  for (let i = 0; i < operations.length; i += CHUNK_SIZE) {
+    const chunk = operations.slice(i, i + CHUNK_SIZE);
+    const batch = writeBatch(db);
+    for (const op of chunk) {
+      if (op.type === 'set') {
+        batch.set(op.ref, stripUndefined(op.data));
+      } else {
+        batch.delete(op.ref);
+      }
+    }
+    await batch.commit();
+  }
+}
 
 export const FirestoreService = {
   /**
-   * Initialize Firestore default collections if empty (seed XII 1 real students, NO dummy attendance records)
+   * Initialize Firestore collections ONLY on first-ever run (respects intentional deletions afterward).
    */
   async initializeDatabaseIfEmpty(): Promise<void> {
     try {
-      // 1. Check students
-      const studentsSnapshot = await getDocs(collection(db, COLLECTIONS.STUDENTS));
-      if (studentsSnapshot.empty) {
-        console.log('Seeding initial XII 1 students to Firestore...');
-        for (const student of STUDENTS_XII_1) {
-          await setDoc(doc(db, COLLECTIONS.STUDENTS, student.id), student);
+      // Ensure admin users exist even on existing deployments
+      const usersSnapshot = await getDocs(collection(db, COLLECTIONS.USERS));
+      if (usersSnapshot.empty) {
+        await commitBatchedWrites(
+          DEFAULT_USERS.map((u) => ({
+            type: 'set',
+            ref: doc(db, COLLECTIONS.USERS, u.id),
+            data: u,
+          }))
+        );
+      }
+
+      const systemRef = doc(db, COLLECTIONS.SETTINGS, 'system');
+      const systemSnap = await getDoc(systemRef);
+
+      if (!systemSnap.exists()) {
+        // First-ever database bootstrap
+        const studentsSnapshot = await getDocs(collection(db, COLLECTIONS.STUDENTS));
+        if (studentsSnapshot.empty) {
+          await commitBatchedWrites(
+            STUDENTS_XII_1.map((student) => ({
+              type: 'set',
+              ref: doc(db, COLLECTIONS.STUDENTS, student.id),
+              data: student,
+            }))
+          );
         }
-      }
 
-      // 2. Check categories
-      const categoriesSnapshot = await getDocs(collection(db, COLLECTIONS.CATEGORIES));
-      if (categoriesSnapshot.empty) {
-        console.log('Seeding initial categories to Firestore...');
-        for (const category of DEFAULT_CATEGORIES) {
-          await setDoc(doc(db, COLLECTIONS.CATEGORIES, category.id), category);
+        const categoriesSnapshot = await getDocs(collection(db, COLLECTIONS.CATEGORIES));
+        if (categoriesSnapshot.empty) {
+          await commitBatchedWrites(
+            DEFAULT_CATEGORIES.map((category) => ({
+              type: 'set',
+              ref: doc(db, COLLECTIONS.CATEGORIES, category.id),
+              data: category,
+            }))
+          );
         }
-      }
 
-      // 3. Check settings (Letterhead)
-      const settingsRef = doc(db, COLLECTIONS.SETTINGS, 'letterhead');
-      const settingsSnap = await getDocs(collection(db, COLLECTIONS.SETTINGS));
-      if (settingsSnap.empty) {
-        await setDoc(settingsRef, DEFAULT_LETTERHEAD);
-      }
+        const letterheadRef = doc(db, COLLECTIONS.SETTINGS, 'letterhead');
+        const letterheadSnap = await getDoc(letterheadRef);
+        if (!letterheadSnap.exists()) {
+          await setDoc(letterheadRef, stripUndefined(DEFAULT_LETTERHEAD));
+        }
 
-      // Note: Attendance collection is intentionally left empty (no dummy logs) per user instruction:
-      // "Untuk data dummy kosongkan saja."
+        await setDoc(systemRef, {
+          initialized: true,
+          seededAt: new Date().toISOString(),
+          school: 'SMA IT AL ITTIHAD',
+        });
+      }
     } catch (error) {
       console.warn('Initial Firestore seed note:', error);
     }
@@ -73,13 +138,14 @@ export const FirestoreService = {
       colRef,
       (snapshot) => {
         const students: Student[] = [];
-        snapshot.forEach((doc) => {
-          students.push(doc.data() as Student);
+        snapshot.forEach((d) => {
+          students.push(d.data() as Student);
         });
+        students.sort((a, b) => a.nis.localeCompare(b.nis));
         callback(students);
       },
       (error) => {
-        handleFirestoreError(error, OperationType.GET, COLLECTIONS.STUDENTS);
+        handleFirestoreError(error, OperationType.LIST, COLLECTIONS.STUDENTS);
       }
     );
   },
@@ -93,10 +159,9 @@ export const FirestoreService = {
       colRef,
       (snapshot) => {
         const records: AttendanceRecord[] = [];
-        snapshot.forEach((doc) => {
-          records.push(doc.data() as AttendanceRecord);
+        snapshot.forEach((d) => {
+          records.push(d.data() as AttendanceRecord);
         });
-        // Sort descending by date and time
         records.sort((a, b) => {
           const dtA = `${a.date} ${a.time}`;
           const dtB = `${b.date} ${b.time}`;
@@ -105,7 +170,7 @@ export const FirestoreService = {
         callback(records);
       },
       (error) => {
-        handleFirestoreError(error, OperationType.GET, COLLECTIONS.ATTENDANCE);
+        handleFirestoreError(error, OperationType.LIST, COLLECTIONS.ATTENDANCE);
       }
     );
   },
@@ -119,13 +184,54 @@ export const FirestoreService = {
       colRef,
       (snapshot) => {
         const categories: AttendanceCategory[] = [];
-        snapshot.forEach((doc) => {
-          categories.push(doc.data() as AttendanceCategory);
+        snapshot.forEach((d) => {
+          categories.push(d.data() as AttendanceCategory);
         });
         callback(categories);
       },
       (error) => {
-        handleFirestoreError(error, OperationType.GET, COLLECTIONS.CATEGORIES);
+        handleFirestoreError(error, OperationType.LIST, COLLECTIONS.CATEGORIES);
+      }
+    );
+  },
+
+  /**
+   * Real-time listener for admin/operator accounts
+   */
+  subscribeUsers(callback: (users: User[]) => void): () => void {
+    const colRef = collection(db, COLLECTIONS.USERS);
+    return onSnapshot(
+      colRef,
+      (snapshot) => {
+        const users: User[] = [];
+        snapshot.forEach((d) => {
+          users.push(d.data() as User);
+        });
+        callback(users);
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.LIST, COLLECTIONS.USERS);
+      }
+    );
+  },
+
+  /**
+   * Real-time listener for shared uploads
+   */
+  subscribeUploads(callback: (uploads: SharedUploadBatch[]) => void): () => void {
+    const colRef = collection(db, COLLECTIONS.UPLOADS);
+    return onSnapshot(
+      colRef,
+      (snapshot) => {
+        const uploads: SharedUploadBatch[] = [];
+        snapshot.forEach((d) => {
+          uploads.push(d.data() as SharedUploadBatch);
+        });
+        uploads.sort((a, b) => b.uploadedAt.localeCompare(a.uploadedAt));
+        callback(uploads);
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.LIST, COLLECTIONS.UPLOADS);
       }
     );
   },
@@ -153,20 +259,90 @@ export const FirestoreService = {
    */
   async saveStudent(student: Student): Promise<void> {
     try {
-      await setDoc(doc(db, COLLECTIONS.STUDENTS, student.id), student);
+      await setDoc(doc(db, COLLECTIONS.STUDENTS, student.id), stripUndefined(student));
     } catch (error) {
       handleFirestoreError(error, OperationType.WRITE, `${COLLECTIONS.STUDENTS}/${student.id}`);
     }
   },
 
   /**
-   * Delete student
+   * Batch save students (atomic upload synchronization)
+   */
+  async batchSaveStudents(students: Student[]): Promise<void> {
+    try {
+      await commitBatchedWrites(
+        students.map((student) => ({
+          type: 'set',
+          ref: doc(db, COLLECTIONS.STUDENTS, student.id),
+          data: student,
+        }))
+      );
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, COLLECTIONS.STUDENTS);
+    }
+  },
+
+  /**
+   * Delete student + cascade delete associated attendance logs
    */
   async deleteStudent(studentId: string): Promise<void> {
     try {
-      await deleteDoc(doc(db, COLLECTIONS.STUDENTS, studentId));
+      const ops: Array<{ type: 'delete'; ref: ReturnType<typeof doc> }> = [
+        { type: 'delete', ref: doc(db, COLLECTIONS.STUDENTS, studentId) },
+      ];
+      const attSnap = await getDocs(
+        query(collection(db, COLLECTIONS.ATTENDANCE), where('studentId', '==', studentId))
+      );
+      attSnap.forEach((d) => {
+        ops.push({ type: 'delete', ref: d.ref });
+      });
+      await commitBatchedWrites(ops);
     } catch (error) {
       handleFirestoreError(error, OperationType.DELETE, `${COLLECTIONS.STUDENTS}/${studentId}`);
+    }
+  },
+
+  /**
+   * Batch delete selected students + their attendance records
+   */
+  async deleteStudentsByIds(studentIds: string[]): Promise<void> {
+    try {
+      if (studentIds.length === 0) return;
+      const idSet = new Set(studentIds);
+      const ops: Array<{ type: 'delete'; ref: ReturnType<typeof doc> }> = studentIds.map((id) => ({
+        type: 'delete',
+        ref: doc(db, COLLECTIONS.STUDENTS, id),
+      }));
+
+      const attSnap = await getDocs(collection(db, COLLECTIONS.ATTENDANCE));
+      attSnap.forEach((d) => {
+        const data = d.data() as AttendanceRecord;
+        if (idSet.has(data.studentId)) {
+          ops.push({ type: 'delete', ref: d.ref });
+        }
+      });
+
+      await commitBatchedWrites(ops);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, COLLECTIONS.STUDENTS);
+    }
+  },
+
+  /**
+   * Clear all students + attendance
+   */
+  async clearStudentsData(): Promise<void> {
+    try {
+      const [studentsSnap, attSnap] = await Promise.all([
+        getDocs(collection(db, COLLECTIONS.STUDENTS)),
+        getDocs(collection(db, COLLECTIONS.ATTENDANCE)),
+      ]);
+      const ops: Array<{ type: 'delete'; ref: ReturnType<typeof doc> }> = [];
+      studentsSnap.forEach((d) => ops.push({ type: 'delete', ref: d.ref }));
+      attSnap.forEach((d) => ops.push({ type: 'delete', ref: d.ref }));
+      await commitBatchedWrites(ops);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, COLLECTIONS.STUDENTS);
     }
   },
 
@@ -175,9 +351,26 @@ export const FirestoreService = {
    */
   async saveAttendanceRecord(record: AttendanceRecord): Promise<void> {
     try {
-      await setDoc(doc(db, COLLECTIONS.ATTENDANCE, record.id), record);
+      await setDoc(doc(db, COLLECTIONS.ATTENDANCE, record.id), stripUndefined(record));
     } catch (error) {
       handleFirestoreError(error, OperationType.WRITE, `${COLLECTIONS.ATTENDANCE}/${record.id}`);
+    }
+  },
+
+  /**
+   * Batch save attendance records
+   */
+  async batchSaveAttendanceRecords(records: AttendanceRecord[]): Promise<void> {
+    try {
+      await commitBatchedWrites(
+        records.map((record) => ({
+          type: 'set',
+          ref: doc(db, COLLECTIONS.ATTENDANCE, record.id),
+          data: record,
+        }))
+      );
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, COLLECTIONS.ATTENDANCE);
     }
   },
 
@@ -193,11 +386,45 @@ export const FirestoreService = {
   },
 
   /**
+   * Batch delete selected attendance records
+   */
+  async deleteAttendanceByIds(recordIds: string[]): Promise<void> {
+    try {
+      if (recordIds.length === 0) return;
+      await commitBatchedWrites(
+        recordIds.map((id) => ({
+          type: 'delete',
+          ref: doc(db, COLLECTIONS.ATTENDANCE, id),
+        }))
+      );
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, COLLECTIONS.ATTENDANCE);
+    }
+  },
+
+  /**
+   * Clear all attendance data
+   */
+  async clearAttendanceData(): Promise<void> {
+    try {
+      const snap = await getDocs(collection(db, COLLECTIONS.ATTENDANCE));
+      await commitBatchedWrites(
+        snap.docs.map((d) => ({
+          type: 'delete',
+          ref: d.ref,
+        }))
+      );
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, COLLECTIONS.ATTENDANCE);
+    }
+  },
+
+  /**
    * Save category
    */
   async saveCategory(category: AttendanceCategory): Promise<void> {
     try {
-      await setDoc(doc(db, COLLECTIONS.CATEGORIES, category.id), category);
+      await setDoc(doc(db, COLLECTIONS.CATEGORIES, category.id), stripUndefined(category));
     } catch (error) {
       handleFirestoreError(error, OperationType.WRITE, `${COLLECTIONS.CATEGORIES}/${category.id}`);
     }
@@ -215,26 +442,112 @@ export const FirestoreService = {
   },
 
   /**
+   * Save or update user account
+   */
+  async saveUser(user: User): Promise<void> {
+    try {
+      await setDoc(doc(db, COLLECTIONS.USERS, user.id), stripUndefined(user));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, `${COLLECTIONS.USERS}/${user.id}`);
+    }
+  },
+
+  /**
+   * Delete user account
+   */
+  async deleteUser(userId: string): Promise<void> {
+    try {
+      await deleteDoc(doc(db, COLLECTIONS.USERS, userId));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, `${COLLECTIONS.USERS}/${userId}`);
+    }
+  },
+
+  /**
+   * Save shared upload batch log
+   */
+  async saveUploadBatch(batch: SharedUploadBatch): Promise<void> {
+    try {
+      await setDoc(doc(db, COLLECTIONS.UPLOADS, batch.id), stripUndefined(batch));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, `${COLLECTIONS.UPLOADS}/${batch.id}`);
+    }
+  },
+
+  /**
+   * Delete shared upload batch (optionally also removes all linked student/attendance records)
+   */
+  async deleteUploadBatch(upload: SharedUploadBatch, removeLinkedRecords: boolean): Promise<void> {
+    try {
+      if (removeLinkedRecords && upload.targetIds && upload.targetIds.length > 0) {
+        if (upload.dataType === 'students') {
+          await this.deleteStudentsByIds(upload.targetIds);
+        } else if (upload.dataType === 'attendance') {
+          await this.deleteAttendanceByIds(upload.targetIds);
+        }
+      }
+      await deleteDoc(doc(db, COLLECTIONS.UPLOADS, upload.id));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, `${COLLECTIONS.UPLOADS}/${upload.id}`);
+    }
+  },
+
+  /**
    * Save letterhead configuration
    */
   async saveLetterhead(letterhead: LetterheadConfig): Promise<void> {
     try {
-      await setDoc(doc(db, COLLECTIONS.SETTINGS, 'letterhead'), letterhead);
+      await setDoc(doc(db, COLLECTIONS.SETTINGS, 'letterhead'), stripUndefined(letterhead));
     } catch (error) {
       handleFirestoreError(error, OperationType.WRITE, `${COLLECTIONS.SETTINGS}/letterhead`);
     }
   },
 
   /**
-   * Clear all attendance data (e.g., reset dummy records)
+   * Restore initial SMA IT AL ITTIHAD XII 1 database (students, categories, letterhead; clean attendance)
    */
-  async clearAttendanceData(): Promise<void> {
+  async resetDatabaseToFactory(): Promise<void> {
     try {
-      const snap = await getDocs(collection(db, COLLECTIONS.ATTENDANCE));
-      const deletions = snap.docs.map((d) => deleteDoc(d.ref));
-      await Promise.all(deletions);
+      const [studentsSnap, attSnap, catsSnap, uploadsSnap] = await Promise.all([
+        getDocs(collection(db, COLLECTIONS.STUDENTS)),
+        getDocs(collection(db, COLLECTIONS.ATTENDANCE)),
+        getDocs(collection(db, COLLECTIONS.CATEGORIES)),
+        getDocs(collection(db, COLLECTIONS.UPLOADS)),
+      ]);
+
+      const ops: Array<
+        { type: 'set'; ref: ReturnType<typeof doc>; data: unknown } | { type: 'delete'; ref: ReturnType<typeof doc> }
+      > = [];
+
+      studentsSnap.forEach((d) => ops.push({ type: 'delete', ref: d.ref }));
+      attSnap.forEach((d) => ops.push({ type: 'delete', ref: d.ref }));
+      catsSnap.forEach((d) => ops.push({ type: 'delete', ref: d.ref }));
+      uploadsSnap.forEach((d) => ops.push({ type: 'delete', ref: d.ref }));
+
+      STUDENTS_XII_1.forEach((s) =>
+        ops.push({ type: 'set', ref: doc(db, COLLECTIONS.STUDENTS, s.id), data: s })
+      );
+      DEFAULT_CATEGORIES.forEach((c) =>
+        ops.push({ type: 'set', ref: doc(db, COLLECTIONS.CATEGORIES, c.id), data: c })
+      );
+      ops.push({
+        type: 'set',
+        ref: doc(db, COLLECTIONS.SETTINGS, 'letterhead'),
+        data: DEFAULT_LETTERHEAD,
+      });
+      ops.push({
+        type: 'set',
+        ref: doc(db, COLLECTIONS.SETTINGS, 'system'),
+        data: {
+          initialized: true,
+          seededAt: new Date().toISOString(),
+          school: 'SMA IT AL ITTIHAD',
+        },
+      });
+
+      await commitBatchedWrites(ops);
     } catch (error) {
-      handleFirestoreError(error, OperationType.DELETE, COLLECTIONS.ATTENDANCE);
+      handleFirestoreError(error, OperationType.WRITE, COLLECTIONS.SETTINGS);
     }
   },
 };

@@ -48,15 +48,13 @@ export function CategoryManager({
           </p>
         </div>
 
-        {userRole === 'super_admin' && (
-          <button
-            onClick={() => setIsModalOpen(true)}
-            className="flex items-center gap-1.5 px-4 py-2 bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-xs rounded-xl shadow-sm transition active:scale-95"
-          >
-            <Plus className="w-4 h-4" />
-            <span>Tambah Jadwal Sesi</span>
-          </button>
-        )}
+        <button
+          onClick={() => setIsModalOpen(true)}
+          className="flex items-center gap-1.5 px-4 py-2 bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-xs rounded-xl shadow-sm transition active:scale-95 cursor-pointer"
+        >
+          <Plus className="w-4 h-4" />
+          <span>Tambah Jadwal Sesi</span>
+        </button>
       </div>
 
       {/* Categories Grid */}
@@ -153,31 +151,29 @@ export function CategoryManager({
                   <span className="text-xs font-semibold">{cat.isActive ? 'Aktif' : 'Non-aktif'}</span>
                 </label>
 
-                {userRole === 'super_admin' && (
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      onClick={() => setEditingCategory(cat)}
-                      className="p-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 transition"
-                      title="Edit Sesi"
-                    >
-                      <Edit3 className="w-4 h-4" />
-                    </button>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    onClick={() => setEditingCategory(cat)}
+                    className="p-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 transition"
+                    title="Edit Sesi"
+                  >
+                    <Edit3 className="w-4 h-4" />
+                  </button>
 
-                    {categories.length > 2 && (
-                      <button
-                        onClick={() => {
-                          if (window.confirm(`Hapus jadwal sesi "${cat.name}"?`)) {
-                            onDeleteCategory(cat.id);
-                          }
-                        }}
-                        className="p-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 transition"
-                        title="Hapus Sesi"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    )}
-                  </div>
-                )}
+                  {categories.length > 1 && (
+                    <button
+                      onClick={() => {
+                        if (window.confirm(`Hapus jadwal sesi "${cat.name}" dari database?`)) {
+                          onDeleteCategory(cat.id);
+                        }
+                      }}
+                      className="p-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 transition cursor-pointer"
+                      title="Hapus Sesi"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  )}
+                </div>
               </div>
             </div>
           );

@@ -10,7 +10,6 @@ import {
 } from '../types';
 
 const STORAGE_KEYS = {
-  CURRENT_USER: 'alittihad_current_user',
   USERS: 'alittihad_users',
   STUDENTS: 'alittihad_students_v2',
   CATEGORIES: 'alittihad_categories_v2',
@@ -70,31 +69,42 @@ export const DEFAULT_LETTERHEAD: LetterheadConfig = {
   customLogoUrl: '',
 };
 
-// Initial default user accounts
+const DEFAULT_ADMIN_PASSWORD_HASH = 'db98f7846a09347ab0d42fa211d80c6afb925b74b25914a6473c15923b57d00d';
+
+// Initial default user accounts (only admin-enabled accounts may sign into the portal)
 export const DEFAULT_USERS: User[] = [
   {
     id: 'user-alkis',
     username: 'alkis',
     name: 'Alkis Saputra, S.Pd., M.Kom.',
     role: 'super_admin',
+    isAdmin: true,
+    passwordHash: DEFAULT_ADMIN_PASSWORD_HASH,
     email: 'alkis.saputra48@guru.sma.belajar.id',
     avatar: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150&auto=format&fit=crop&q=80',
+    createdAt: '2024-07-15',
   },
   {
     id: 'user-guru1',
     username: 'ustadz_fauzi',
     name: 'Ustadz Ahmad Fauzi, Lc.',
     role: 'guru',
+    isAdmin: false,
+    passwordHash: DEFAULT_ADMIN_PASSWORD_HASH,
     email: 'ahmad.fauzi@alittihad.sch.id',
     avatar: 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=150&auto=format&fit=crop&q=80',
+    createdAt: '2024-07-15',
   },
   {
     id: 'user-tu1',
     username: 'bu_marwah',
     name: 'Siti Marwah, S.E. (Tata Usaha)',
     role: 'staf_tu',
+    isAdmin: false,
+    passwordHash: DEFAULT_ADMIN_PASSWORD_HASH,
     email: 'tatausaha@alittihad.sch.id',
     avatar: 'https://images.unsplash.com/photo-1573496359142-b8d87734a5a2?w=150&auto=format&fit=crop&q=80',
+    createdAt: '2024-07-15',
   },
 ];
 
@@ -232,275 +242,7 @@ export const STUDENTS_XII_1: Student[] = RAW_XII_1_DATA.map((item, idx) => {
   };
 });
 
-// Additional classes to ensure comprehensive school dataset
-export const ADDITIONAL_STUDENTS: Student[] = [
-  // Kelas XI 1
-  {
-    id: 'std-xi1-01',
-    nis: '252610001',
-    nisn: '0082100010',
-    name: 'Ahmad Faiz Al-Kautsar',
-    gender: 'L',
-    classId: 'XI 1',
-    parentName: 'H. Lukman Hakim',
-    parentPhone: '081277112233',
-    address: 'Jl. Riau No. 12 Pekanbaru',
-    qrCodeData: 'SMAIT-252610001-0082100010',
-    status: 'aktif',
-    createdDate: '2024-07-15',
-  },
-  {
-    id: 'std-xi1-02',
-    nis: '252610002',
-    nisn: '0082100011',
-    name: 'Aisyah Putri Azzahra',
-    gender: 'P',
-    classId: 'XI 1',
-    parentName: 'dr. Hendra',
-    parentPhone: '081388992211',
-    address: 'Komplek Chevron Rumbai',
-    qrCodeData: 'SMAIT-252610002-0082100011',
-    status: 'aktif',
-    createdDate: '2024-07-15',
-  },
-  {
-    id: 'std-xi1-03',
-    nis: '252610003',
-    nisn: '0082100012',
-    name: 'Bilal Ar-Rasyid',
-    gender: 'L',
-    classId: 'XI 1',
-    parentName: 'Budi Santoso',
-    parentPhone: '085299443322',
-    address: 'Jl. Tuanku Tambusai No. 8',
-    qrCodeData: 'SMAIT-252610003-0082100012',
-    status: 'aktif',
-    createdDate: '2024-07-15',
-  },
-  // Kelas X 1
-  {
-    id: 'std-x1-01',
-    nis: '262710001',
-    nisn: '0093100010',
-    name: 'Khansa Naura Mumtaza',
-    gender: 'P',
-    classId: 'X 1',
-    parentName: 'Ir. Agus Wijaya',
-    parentPhone: '082155667788',
-    address: 'Jl. Paus No. 19 Marpoyan',
-    qrCodeData: 'SMAIT-262710001-0093100010',
-    status: 'aktif',
-    createdDate: '2024-07-15',
-  },
-  {
-    id: 'std-x1-02',
-    nis: '262710002',
-    nisn: '0093100011',
-    name: 'Muhammad Zaidan Robbani',
-    gender: 'L',
-    classId: 'X 1',
-    parentName: 'Drs. Supriyanto',
-    parentPhone: '081298765432',
-    address: 'Jl. Sudirman No. 45',
-    qrCodeData: 'SMAIT-262710002-0093100011',
-    status: 'aktif',
-    createdDate: '2024-07-15',
-  },
-];
-
-export const ALL_INITIAL_STUDENTS: Student[] = [
-  ...STUDENTS_XII_1,
-  ...ADDITIONAL_STUDENTS,
-];
-
-// Generate Seed attendance including today's specific Sakit, Izin, and Alpa students
-export function generateSeedAttendance(students: Student[], categories: AttendanceCategory[]): AttendanceRecord[] {
-  const records: AttendanceRecord[] = [];
-  const today = new Date();
-  const todayStr = today.toISOString().split('T')[0];
-
-  const morningCat = categories.find(c => c.code === 'PAGI') || categories[0];
-  const dzuhurCat = categories.find(c => c.code === 'DZUHUR') || categories[1];
-  const asharCat = categories.find(c => c.code === 'ASHAR') || categories[2];
-
-  // Specific today scenario for XII 1 students so the dashboard directly shows who is Sakit, Izin, Alpa:
-  // 1. ADIB ZADA -> SAKIT ("Demam tinggi dan flu, surat dokter dari RS Chevron Rumbai")
-  // 2. FADHIL AL ANSORI -> IZIN ("Menghadiri wisuda kakak kandung di Universitas Riau")
-  // 3. NAWABIL ALNAZURA -> ALPA ("Belum ada keterangan / nomor wali belum terhubung")
-  // 4. HELMI MUSTAFA ALI -> TERLAMBAT ("Macet di perempatan simpang Panam, tiba 07:18 WIB")
-  // 5. ASYROF ALHATIM -> SAKIT ("Cedera engkel kaki saat latihan futsal")
-  // Others -> HADIR
-
-  students.forEach((student, index) => {
-    let morningStatus: AttendanceRecord['status'] = 'hadir';
-    let morningTime = '06:52:14';
-    let notes = '';
-
-    if (student.nis === '242510005') { // ADIB ZADA
-      morningStatus = 'sakit';
-      morningTime = '07:05:00';
-      notes = 'Demam tinggi dan flu, surat dokter terlampir';
-    } else if (student.nis === '242510037') { // FADHIL AL ANSORI
-      morningStatus = 'izin';
-      morningTime = '07:00:00';
-      notes = 'Menghadiri wisuda kakak di Universitas Riau';
-    } else if (student.nis === '242510083') { // NAWABIL ALNAZURA
-      morningStatus = 'alpa';
-      morningTime = '-';
-      notes = 'Belum ada konfirmasi kedatangan saat rekap pagi';
-    } else if (student.nis === '242510052') { // HELMI MUSTAFA ALI
-      morningStatus = 'terlambat';
-      morningTime = '07:18:42';
-      notes = 'Ban sepeda motor bocor di Jl. Riau';
-    } else if (student.nis === '242510021') { // ASYROF ALHATIM
-      morningStatus = 'sakit';
-      morningTime = '07:08:00';
-      notes = 'Cedera engkel kaki istirahat di UKS';
-    } else if (index % 11 === 0 && student.classId !== 'XII 1') {
-      morningStatus = 'terlambat';
-      morningTime = '07:16:30';
-      notes = 'Terlambat 16 menit';
-    }
-
-    records.push({
-      id: `att-today-${student.id}-pagi`,
-      studentId: student.id,
-      studentNis: student.nis,
-      studentName: student.name,
-      classId: student.classId,
-      categoryId: morningCat.id,
-      categoryName: morningCat.name,
-      date: todayStr,
-      time: morningTime,
-      status: morningStatus,
-      notes: notes || undefined,
-      method: index % 4 === 0 ? 'manual' : 'qr_scan',
-      verifiedBy: 'alkis',
-      notifiedParent: morningStatus !== 'hadir',
-      parentNotifiedAt: morningStatus !== 'hadir' ? `${todayStr} 07:35:00` : undefined,
-    });
-
-    // Sholat Dzuhur for present students
-    if (morningStatus === 'hadir' || morningStatus === 'terlambat') {
-      const isLateDzuhur = index === 7;
-      records.push({
-        id: `att-today-${student.id}-dzuhur`,
-        studentId: student.id,
-        studentNis: student.nis,
-        studentName: student.name,
-        classId: student.classId,
-        categoryId: dzuhurCat.id,
-        categoryName: dzuhurCat.name,
-        date: todayStr,
-        time: isLateDzuhur ? '12:15:30' : '11:54:10',
-        status: isLateDzuhur ? 'terlambat' : 'hadir',
-        notes: isLateDzuhur ? 'Masuk shaf kedua' : 'Shaf pertama berjamaah di Masjid Al Ittihad',
-        method: 'qr_scan',
-        verifiedBy: 'ustadz_fauzi',
-        notifiedParent: false,
-      });
-    }
-
-    // Sholat Ashar
-    if (index % 2 === 0 && (morningStatus === 'hadir' || morningStatus === 'terlambat')) {
-      records.push({
-        id: `att-today-${student.id}-ashar`,
-        studentId: student.id,
-        studentNis: student.nis,
-        studentName: student.name,
-        classId: student.classId,
-        categoryId: asharCat.id,
-        categoryName: asharCat.name,
-        date: todayStr,
-        time: '15:24:00',
-        status: 'hadir',
-        notes: 'Masjid Al Ittihad',
-        method: 'qr_scan',
-        verifiedBy: 'alkis',
-        notifiedParent: false,
-      });
-    }
-  });
-
-  // Generate historical records spanning the academic year (Months: Juli s/d sekarang)
-  // for the individual student 1-year academic transcript!
-  const monthsToSeed = [7, 8, 9, 10]; // Juli, Agustus, September, Oktober
-  const currentYear = today.getFullYear();
-
-  monthsToSeed.forEach((m) => {
-    // Generate 5 days sample per month
-    const daysSample = [3, 8, 14, 21, 27];
-    daysSample.forEach((d) => {
-      const dStr = `${currentYear}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
-      if (dStr === todayStr) return;
-
-      students.forEach((student, idx) => {
-        const hash = (idx * 5 + m * 7 + d * 11) % 100;
-        let status: AttendanceRecord['status'] = 'hadir';
-        let time = '06:51:00';
-        let note = '';
-
-        if (hash < 5) {
-          status = 'terlambat';
-          time = '07:15:00';
-          note = 'Terlambat perjalanan';
-        } else if (hash === 6) {
-          status = 'sakit';
-          time = '07:00:00';
-          note = 'Sakit demam / flu';
-        } else if (hash === 7) {
-          status = 'izin';
-          time = '07:00:00';
-          note = 'Izin keperluan keluarga';
-        } else if (hash === 8) {
-          status = 'alpa';
-          time = '07:35:00';
-          note = 'Tanpa surat keterangan';
-        }
-
-        records.push({
-          id: `att-year-${dStr}-${student.id}`,
-          studentId: student.id,
-          studentNis: student.nis,
-          studentName: student.name,
-          classId: student.classId,
-          categoryId: morningCat.id,
-          categoryName: morningCat.name,
-          date: dStr,
-          time,
-          status,
-          notes: note || undefined,
-          method: 'qr_scan',
-          verifiedBy: 'alkis',
-          notifiedParent: status !== 'hadir',
-        });
-      });
-    });
-  });
-
-  return records;
-}
-
 export const StorageService = {
-  getCurrentUser(): User {
-    const saved = safeGetItem(STORAGE_KEYS.CURRENT_USER);
-    if (saved) {
-      try {
-        const parsed = JSON.parse(saved);
-        if (parsed && typeof parsed === 'object' && typeof parsed.name === 'string' && typeof parsed.role === 'string') {
-          return parsed;
-        }
-      } catch {
-        // fallback
-      }
-    }
-    return DEFAULT_USERS[0];
-  },
-
-  setCurrentUser(user: User) {
-    safeSetItem(STORAGE_KEYS.CURRENT_USER, JSON.stringify(user));
-  },
-
   getUsers(): User[] {
     const saved = safeGetItem(STORAGE_KEYS.USERS);
     if (saved) {
@@ -524,7 +266,7 @@ export const StorageService = {
     if (saved) {
       try {
         const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+        if (Array.isArray(parsed)) return parsed;
       } catch {
         // fallback
       }
@@ -542,17 +284,13 @@ export const StorageService = {
     if (saved) {
       try {
         const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          // If already has XII 1 students, return them
-          const hasXii1 = parsed.some((s: Student) => s && s.classId === 'XII 1');
-          if (hasXii1) return parsed;
-        }
+        if (Array.isArray(parsed)) return parsed;
       } catch {
         // fallback
       }
     }
-    safeSetItem(STORAGE_KEYS.STUDENTS, JSON.stringify(ALL_INITIAL_STUDENTS));
-    return ALL_INITIAL_STUDENTS;
+    safeSetItem(STORAGE_KEYS.STUDENTS, JSON.stringify(STUDENTS_XII_1));
+    return STUDENTS_XII_1;
   },
 
   saveStudents(students: Student[]) {
@@ -569,7 +307,6 @@ export const StorageService = {
         // fallback
       }
     }
-    // "Untuk data dummy kosongkan saja." -> Clean empty array for fresh real attendance logs
     return [];
   },
 
@@ -611,7 +348,7 @@ export const StorageService = {
     }
     const defaultConfig: ApiSyncConfig = {
       apiUrl: 'https://api-pusat.alittihad.sch.id/v2/presensi/sync',
-      apiKey: 'SEC-ALITTIHAD-2024-LIVE-KEY-9948',
+      apiKey: '',
       schoolCode: 'SMAIT-PKU-01',
       autoSyncEnabled: true,
       syncIntervalMinutes: 30,
@@ -637,18 +374,7 @@ export const StorageService = {
         // fallback
       }
     }
-    const defaultLogs: SyncLog[] = [
-      {
-        id: 'sync-1',
-        timestamp: new Date().toLocaleDateString('id-ID') + ' 07:45:10',
-        status: 'success',
-        recordsSent: 29,
-        recordsReceived: 0,
-        message: 'Presensi Sesi Pagi Kelas XII 1 berhasil disinkronkan ke Cloud Pusdatin.',
-      },
-    ];
-    safeSetItem(STORAGE_KEYS.SYNC_LOGS, JSON.stringify(defaultLogs));
-    return defaultLogs;
+    return [];
   },
 
   saveSyncLogs(logs: SyncLog[]) {
@@ -677,15 +403,15 @@ export const StorageService = {
     const emptyAttendance: AttendanceRecord[] = [];
     safeSetItem(STORAGE_KEYS.USERS, JSON.stringify(DEFAULT_USERS));
     safeSetItem(STORAGE_KEYS.CATEGORIES, JSON.stringify(DEFAULT_CATEGORIES));
-    safeSetItem(STORAGE_KEYS.STUDENTS, JSON.stringify(ALL_INITIAL_STUDENTS));
+    safeSetItem(STORAGE_KEYS.STUDENTS, JSON.stringify(STUDENTS_XII_1));
     safeSetItem(STORAGE_KEYS.ATTENDANCE, JSON.stringify(emptyAttendance));
     safeSetItem(STORAGE_KEYS.LETTERHEAD, JSON.stringify(DEFAULT_LETTERHEAD));
     return {
       users: DEFAULT_USERS,
       categories: DEFAULT_CATEGORIES,
-      students: ALL_INITIAL_STUDENTS,
+      students: STUDENTS_XII_1,
       attendance: emptyAttendance,
       letterhead: DEFAULT_LETTERHEAD,
     };
-  }
+  },
 };

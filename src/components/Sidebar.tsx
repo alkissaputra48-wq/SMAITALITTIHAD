@@ -12,6 +12,7 @@ import {
   ShieldCheck,
   X,
   HardDrive,
+  Database,
 } from 'lucide-react';
 
 interface SidebarProps {
@@ -59,6 +60,12 @@ export function Sidebar({
       badge: undefined,
     },
     {
+      id: 'database',
+      label: 'Database & Upload Bersama',
+      icon: <Database className="w-4 h-4 text-teal-400" />,
+      badge: 'Sync',
+    },
+    {
       id: 'drive',
       label: 'Arsip Google Drive',
       icon: <HardDrive className="w-4 h-4 text-blue-400" />,
@@ -90,7 +97,7 @@ export function Sidebar({
     },
     {
       id: 'akses',
-      label: 'Level Akses Pengguna',
+      label: 'Kelola Akun Admin',
       icon: <ShieldCheck className="w-4 h-4" />,
       badge: undefined,
     },

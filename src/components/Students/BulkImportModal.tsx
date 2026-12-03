@@ -14,7 +14,7 @@ import {
 } from 'lucide-react';
 
 interface BulkImportModalProps {
-  onImport: (students: Omit<Student, 'id' | 'qrCodeData' | 'createdDate'>[]) => void;
+  onImport: (students: Omit<Student, 'id' | 'qrCodeData' | 'createdDate'>[], fileName?: string) => void;
   onClose: () => void;
 }
 
@@ -101,7 +101,7 @@ export function BulkImportModal({ onImport, onClose }: BulkImportModalProps) {
 
   const handleConfirmImport = () => {
     if (parsedRows.length === 0) return;
-    onImport(parsedRows);
+    onImport(parsedRows, file?.name || 'upload_siswa.xlsx');
     onClose();
   };
 

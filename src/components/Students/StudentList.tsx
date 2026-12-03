@@ -12,15 +12,12 @@ import {
   FileSpreadsheet,
   QrCode,
   Search,
-  Filter,
   Download,
   Trash2,
   Edit3,
   Phone,
   Printer,
   Calendar,
-  Sparkles,
-  BookOpen,
 } from 'lucide-react';
 
 interface StudentListProps {
@@ -30,7 +27,8 @@ interface StudentListProps {
   onAddStudent: (data: Omit<Student, 'id' | 'qrCodeData' | 'createdDate'>) => void;
   onUpdateStudent: (id: string, data: Partial<Student>) => void;
   onDeleteStudent: (id: string) => void;
-  onBulkImport: (students: Omit<Student, 'id' | 'qrCodeData' | 'createdDate'>[]) => void;
+  onDeleteStudentsBulk?: (ids: string[]) => void;
+  onBulkImport: (students: Omit<Student, 'id' | 'qrCodeData' | 'createdDate'>[], fileName?: string) => void;
   userRole: string;
 }
 
@@ -41,12 +39,13 @@ export function StudentList({
   onAddStudent,
   onUpdateStudent,
   onDeleteStudent,
+  onDeleteStudentsBulk,
   onBulkImport,
-  userRole,
 }: StudentListProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedClass, setSelectedClass] = useState<string>('all');
   const [selectedGender, setSelectedGender] = useState<string>('all');
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
 
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [editingStudent, setEditingStudent] = useState<Student | null>(null);
@@ -76,6 +75,44 @@ export function StudentList({
     });
   }, [students, searchQuery, selectedClass, selectedGender]);
 
+  const allFilteredSelected =
+    filteredStudents.length > 0 && filteredStudents.every((s) => selectedIds.has(s.id));
+
+  const toggleSelectAllFiltered = () => {
+    if (allFilteredSelected) {
+      const next = new Set(selectedIds);
+      filteredStudents.forEach((s) => next.delete(s.id));
+      setSelectedIds(next);
+    } else {
+      const next = new Set(selectedIds);
+      filteredStudents.forEach((s) => next.add(s.id));
+      setSelectedIds(next);
+    }
+  };
+
+  const toggleSelectOne = (id: string) => {
+    const next = new Set(selectedIds);
+    if (next.has(id)) {
+      next.delete(id);
+    } else {
+      next.add(id);
+    }
+    setSelectedIds(next);
+  };
+
+  const handleBulkDelete = () => {
+    if (selectedIds.size === 0) return;
+    const ids = Array.from(selectedIds);
+    if (window.confirm(`Hapus ${ids.length} santri terpilih beserta log presensinya dari database bersama?`)) {
+      if (onDeleteStudentsBulk) {
+        onDeleteStudentsBulk(ids);
+      } else {
+        ids.forEach((id) => onDeleteStudent(id));
+      }
+      setSelectedIds(new Set());
+    }
+  };
+
   return (
     <div className="space-y-6">
       {/* Top Header & Action Buttons */}
@@ -86,11 +123,21 @@ export function StudentList({
           </span>
           <h2 className="text-xl font-bold text-slate-900 mt-1">Pengelolaan Data & Kartu Presensi QR</h2>
           <p className="text-slate-500 text-xs mt-0.5">
-            Total {students.length} santri terdaftar. Motto: <b>"{letterhead.motto}"</b>
+            Total {students.length} santri terdaftar & tersinkron cloud. Motto: <b>"{letterhead.motto}"</b>
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {selectedIds.size > 0 && (
+            <button
+              onClick={handleBulkDelete}
+              className="flex items-center gap-1.5 px-3.5 py-2 bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs rounded-xl shadow-sm transition active:scale-95 cursor-pointer"
+            >
+              <Trash2 className="w-4 h-4" />
+              <span>Hapus Terpilih ({selectedIds.size})</span>
+            </button>
+          )}
+
           {/* Cetak QR Massal */}
           <button
             onClick={() => setIsBulkPrintOpen(true)}
@@ -103,7 +150,7 @@ export function StudentList({
 
           <button
             onClick={() => ExportService.exportStudentsToExcel(students)}
-            className="flex items-center gap-1.5 px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold text-xs rounded-xl transition"
+            className="flex items-center gap-1.5 px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold text-xs rounded-xl transition cursor-pointer"
             title="Download Excel Siswa"
           >
             <Download className="w-4 h-4 text-emerald-700" />
@@ -112,10 +159,10 @@ export function StudentList({
 
           <button
             onClick={() => setIsBulkModalOpen(true)}
-            className="flex items-center gap-1.5 px-3.5 py-2 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 font-semibold text-xs rounded-xl border border-emerald-200 transition"
+            className="flex items-center gap-1.5 px-3.5 py-2 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 font-semibold text-xs rounded-xl border border-emerald-200 transition cursor-pointer"
           >
             <FileSpreadsheet className="w-4 h-4 text-emerald-600" />
-            <span>Import Excel Massal</span>
+            <span>Upload Excel Massal</span>
           </button>
 
           <button
@@ -181,7 +228,16 @@ export function StudentList({
           <table className="w-full text-left text-sm">
             <thead className="bg-slate-50/80 text-slate-700 text-xs font-bold uppercase tracking-wider border-b border-slate-200">
               <tr>
-                <th className="py-3.5 px-4 text-center">No</th>
+                <th className="py-3.5 px-3 text-center w-10">
+                  <input
+                    type="checkbox"
+                    checked={allFilteredSelected}
+                    onChange={toggleSelectAllFiltered}
+                    className="w-4 h-4 accent-emerald-600 rounded cursor-pointer"
+                    title="Pilih semua baris tampil"
+                  />
+                </th>
+                <th className="py-3.5 px-3 text-center">No</th>
                 <th className="py-3.5 px-4">Nama Siswa & NIS</th>
                 <th className="py-3.5 px-4">Kelas</th>
                 <th className="py-3.5 px-4">JK</th>
@@ -193,8 +249,16 @@ export function StudentList({
             </thead>
             <tbody className="divide-y divide-slate-100 text-slate-700">
               {filteredStudents.map((student, idx) => (
-                <tr key={student.id} className="hover:bg-slate-50/70 transition">
-                  <td className="py-3 px-4 text-center text-xs font-mono text-slate-400">
+                <tr key={student.id} className={`hover:bg-slate-50/70 transition ${selectedIds.has(student.id) ? 'bg-rose-50/40' : ''}`}>
+                  <td className="py-3 px-3 text-center">
+                    <input
+                      type="checkbox"
+                      checked={selectedIds.has(student.id)}
+                      onChange={() => toggleSelectOne(student.id)}
+                      className="w-4 h-4 accent-emerald-600 rounded cursor-pointer"
+                    />
+                  </td>
+                  <td className="py-3 px-3 text-center text-xs font-mono text-slate-400">
                     {idx + 1}
                   </td>
                   <td className="py-3 px-4">
@@ -280,19 +344,17 @@ export function StudentList({
                         <Edit3 className="w-4 h-4" />
                       </button>
 
-                      {userRole === 'super_admin' && (
-                        <button
-                          onClick={() => {
-                            if (window.confirm(`Hapus data santri ${student.name}?`)) {
-                              onDeleteStudent(student.id);
-                            }
-                          }}
-                          title="Hapus Siswa"
-                          className="p-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 transition"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      )}
+                      <button
+                        onClick={() => {
+                          if (window.confirm(`Hapus data santri ${student.name} dari database?`)) {
+                            onDeleteStudent(student.id);
+                          }
+                        }}
+                        title="Hapus Siswa"
+                        className="p-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 transition cursor-pointer"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
                     </div>
                   </td>
                 </tr>
@@ -300,9 +362,9 @@ export function StudentList({
 
               {filteredStudents.length === 0 && (
                 <tr>
-                  <td colSpan={8} className="py-12 text-center text-slate-400">
+                  <td colSpan={9} className="py-12 text-center text-slate-400">
                     <Users className="w-10 h-10 mx-auto mb-2 text-slate-300" />
-                    <p className="font-medium text-sm">Tidak ditemukan siswa dengan kriteria pencarian.</p>
+                    <p className="font-medium text-sm">Belum ada data siswa yang sesuai.</p>
                   </td>
                 </tr>
               )}
@@ -335,8 +397,8 @@ export function StudentList({
       {/* Bulk Excel Import Modal */}
       {isBulkModalOpen && (
         <BulkImportModal
-          onImport={(rows) => {
-            onBulkImport(rows);
+          onImport={(rows, fileName) => {
+            onBulkImport(rows, fileName);
             setIsBulkModalOpen(false);
           }}
           onClose={() => setIsBulkModalOpen(false)}
@@ -356,7 +418,7 @@ export function StudentList({
         <BulkQrPrintModal
           students={students}
           letterhead={letterhead}
-          initialClass={selectedClass === 'all' ? 'XII 1' : selectedClass}
+          initialClass={selectedClass === 'all' ? (classes[0] || 'XII 1') : selectedClass}
           onClose={() => setIsBulkPrintOpen(false)}
         />
       )}
@@ -373,3 +435,4 @@ export function StudentList({
     </div>
   );
 }
+

@@ -5,8 +5,12 @@ export interface User {
   username: string;
   name: string;
   role: UserRole;
+  isAdmin?: boolean;
+  passwordHash?: string;
   email?: string;
   avatar?: string;
+  createdAt?: string;
+  lastLoginAt?: string;
 }
 
 export type AttendanceStatus = 'hadir' | 'terlambat' | 'izin' | 'sakit' | 'alpa';
@@ -39,6 +43,7 @@ export interface Student {
   qrCodeData: string; // unique token / NISN
   status: 'aktif' | 'nonaktif' | 'mutasi';
   createdDate: string;
+  uploadBatchId?: string;
 }
 
 export interface AttendanceRecord {
@@ -57,6 +62,21 @@ export interface AttendanceRecord {
   verifiedBy: string; // username
   notifiedParent: boolean;
   parentNotifiedAt?: string;
+  uploadBatchId?: string;
+}
+
+export interface SharedUploadBatch {
+  id: string;
+  title: string;
+  fileName: string;
+  dataType: 'students' | 'attendance' | 'document';
+  recordCount: number;
+  targetIds: string[]; // IDs of students or attendance records created/updated by this batch
+  uploadedBy: string;
+  uploadedByName: string;
+  uploadedAt: string;
+  notes?: string;
+  summaryPreview?: string;
 }
 
 export interface NotificationLog {
