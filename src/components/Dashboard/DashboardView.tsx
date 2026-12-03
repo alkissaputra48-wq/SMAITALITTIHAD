@@ -12,9 +12,10 @@ import {
   AlertTriangle,
   QrCode,
   FileSpreadsheet,
-  RefreshCw,
   Sparkles,
   Calendar,
+  UserMinus,
+  Hourglass,
 } from 'lucide-react';
 
 interface DashboardViewProps {
@@ -25,6 +26,12 @@ interface DashboardViewProps {
   onNavigate: (tab: string) => void;
   onQuickScan: () => void;
   onManualAttendance: () => void;
+  onOpenAbsentInput?: (classId?: string) => void;
+  onQuickMarkAbsent?: (
+    student: Student,
+    status: 'izin' | 'sakit' | 'alpa',
+    categoryId?: string
+  ) => void;
   onSyncApi: () => void;
   onSendWhatsApp: (record: AttendanceRecord) => void;
   onSelectClassFilter?: (className: string) => void;
@@ -38,43 +45,43 @@ export function DashboardView({
   onNavigate,
   onQuickScan,
   onManualAttendance,
-  onSyncApi,
+  onOpenAbsentInput,
+  onQuickMarkAbsent,
   onSendWhatsApp,
   onSelectClassFilter,
 }: DashboardViewProps) {
   const todayStr = new Date().toISOString().split('T')[0];
 
-  // Active students count
-  const activeStudents = useMemo(() => students.filter(s => s.status === 'aktif'), [students]);
+  const activeStudents = useMemo(() => students.filter((s) => s.status === 'aktif'), [students]);
   const totalStudents = activeStudents.length;
 
-  // Today's morning / primary check-in records
   const todayRecords = useMemo(() => {
-    return attendanceRecords.filter(r => r.date === todayStr);
+    return attendanceRecords.filter((r) => r.date === todayStr);
   }, [attendanceRecords, todayStr]);
 
-  // Aggregate unique students attendance today
+  // Aggregate unique students attendance today (primary morning check-in or latest primary)
   const metrics = useMemo(() => {
-    // Map studentId -> highest priority status for today (or morning check-in)
-    const morningCat = categories.find(c => c.code === 'PAGI') || categories[0];
-    const morningRecs = todayRecords.filter(r => r.categoryId === morningCat?.id);
+    const morningCat = categories.find((c) => c.code === 'PAGI') || categories[0];
+    const morningRecs = morningCat
+      ? todayRecords.filter((r) => r.categoryId === morningCat.id)
+      : todayRecords;
 
-    const hadir = morningRecs.filter(r => r.status === 'hadir').length;
-    const terlambat = morningRecs.filter(r => r.status === 'terlambat').length;
-    const izin = morningRecs.filter(r => r.status === 'izin').length;
-    const sakit = morningRecs.filter(r => r.status === 'sakit').length;
-    const alpa = morningRecs.filter(r => r.status === 'alpa').length;
+    const hadir = morningRecs.filter((r) => r.status === 'hadir').length;
+    const terlambat = morningRecs.filter((r) => r.status === 'terlambat').length;
+    const izin = morningRecs.filter((r) => r.status === 'izin').length;
+    const sakit = morningRecs.filter((r) => r.status === 'sakit').length;
+    const alpa = morningRecs.filter((r) => r.status === 'alpa').length;
 
-    const recordedStudentIds = new Set(morningRecs.map(r => r.studentId));
+    const recordedStudentIds = new Set(morningRecs.map((r) => r.studentId));
     const belumAbsen = Math.max(0, totalStudents - recordedStudentIds.size);
 
     return {
+      hadirTotal: hadir + terlambat,
       hadir,
       terlambat,
       izinSakit: izin + sakit,
       alpa,
       belumAbsen,
-      persenKehadiran: totalStudents > 0 ? Math.round(((hadir + terlambat) / totalStudents) * 100) : 0,
     };
   }, [categories, todayRecords, totalStudents]);
 
@@ -85,20 +92,24 @@ export function DashboardView({
     year: 'numeric',
   });
 
+  const classCount = useMemo(
+    () => new Set(activeStudents.map((s) => s.classId)).size,
+    [activeStudents]
+  );
+
   return (
     <div className="space-y-6">
       {/* Top Welcome & Quick Actions Bar */}
       <div className="relative overflow-hidden rounded-3xl bg-gradient-to-r from-emerald-800 via-emerald-900 to-teal-950 p-6 md:p-8 text-white shadow-xl border border-emerald-700/60">
-        {/* Decorative Islamic Watermark */}
         <div className="absolute -right-10 -bottom-10 w-64 h-64 rounded-full border-[24px] border-emerald-500/10 pointer-events-none" />
         <div className="absolute right-40 top-0 w-32 h-32 rounded-full bg-amber-400/10 blur-2xl pointer-events-none" />
 
         <div className="relative z-10 flex flex-col lg:flex-row lg:items-center justify-between gap-6">
           <div className="space-y-2">
-            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-emerald-600/50 border border-emerald-500/60 text-xs font-semibold text-emerald-200">
+            <div className="inline-flex items-center gap-2 text-xs font-semibold text-emerald-200">
               <Sparkles className="w-3.5 h-3.5 text-amber-300" />
               <span>Portal Presensi Digital SMA IT AL ITTIHAD</span>
-              <span>•</span>
+              <span>·</span>
               <span className="text-amber-300 font-mono">Alquran Akhlak Prestasi</span>
             </div>
 
@@ -107,8 +118,7 @@ export function DashboardView({
             </h1>
 
             <p className="text-emerald-100 text-xs md:text-sm max-w-2xl leading-relaxed">
-              Pantau kedisiplinan dan kehadiran siswa secara real-time melalui pemindai QR Code.
-              Data tersinkron otomatis ke sistem pusat dan siap diekspor ke PDF/Excel.
+              Pantau jumlah siswa yang hadir dan belum absen per kelas secara real-time, serta catat siswa yang Izin, Sakit, atau Alpa langsung ke database bersama.
             </p>
 
             <div className="flex items-center gap-2 pt-1 text-xs text-emerald-300 font-medium">
@@ -118,26 +128,38 @@ export function DashboardView({
           </div>
 
           {/* Quick Command Buttons */}
-          <div className="flex flex-wrap items-center gap-3">
+          <div className="flex flex-wrap items-center gap-2.5">
             <button
+              type="button"
               onClick={onQuickScan}
-              className="flex items-center gap-2 px-5 py-3 rounded-2xl bg-amber-400 hover:bg-amber-300 text-emerald-950 font-bold text-sm shadow-lg shadow-amber-400/20 transition active:scale-95 cursor-pointer"
+              className="flex items-center gap-2 px-4 py-3 rounded-2xl bg-amber-400 hover:bg-amber-300 text-emerald-950 font-bold text-xs sm:text-sm shadow-lg shadow-amber-400/20 transition active:scale-95 cursor-pointer whitespace-nowrap"
             >
-              <QrCode className="w-5 h-5 text-emerald-950" />
+              <QrCode className="w-4 h-4 text-emerald-950" />
               <span>Scan QR Code</span>
             </button>
 
             <button
+              type="button"
+              onClick={() => (onOpenAbsentInput ? onOpenAbsentInput('all') : onNavigate('izin_sakit_alpa'))}
+              className="flex items-center gap-2 px-4 py-3 rounded-2xl bg-white/15 hover:bg-white/25 text-white border border-white/25 font-semibold text-xs sm:text-sm backdrop-blur-sm transition active:scale-95 cursor-pointer whitespace-nowrap"
+            >
+              <UserMinus className="w-4 h-4 text-amber-300" />
+              <span>Input Izin / Sakit / Alpa</span>
+            </button>
+
+            <button
+              type="button"
               onClick={onManualAttendance}
-              className="flex items-center gap-2 px-4 py-3 rounded-2xl bg-white/10 hover:bg-white/20 text-white border border-white/20 font-semibold text-sm backdrop-blur-sm transition active:scale-95 cursor-pointer"
+              className="flex items-center gap-2 px-4 py-3 rounded-2xl bg-white/10 hover:bg-white/20 text-white border border-white/20 font-semibold text-xs sm:text-sm backdrop-blur-sm transition active:scale-95 cursor-pointer whitespace-nowrap"
             >
               <Users className="w-4 h-4 text-emerald-300" />
               <span>Absen Manual</span>
             </button>
 
             <button
+              type="button"
               onClick={() => onNavigate('rekap')}
-              className="flex items-center gap-2 px-4 py-3 rounded-2xl bg-white/10 hover:bg-white/20 text-white border border-white/20 font-semibold text-sm backdrop-blur-sm transition active:scale-95 cursor-pointer"
+              className="flex items-center gap-2 px-4 py-3 rounded-2xl bg-white/10 hover:bg-white/20 text-white border border-white/20 font-semibold text-xs sm:text-sm backdrop-blur-sm transition active:scale-95 cursor-pointer whitespace-nowrap"
             >
               <FileSpreadsheet className="w-4 h-4 text-amber-300" />
               <span>Rekap Bulanan</span>
@@ -146,8 +168,8 @@ export function DashboardView({
         </div>
       </div>
 
-      {/* Primary Key Stats Grid */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
+      {/* Primary Key Stats Grid (includes Total Hadir & Belum Absen) */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-4">
         <StatCard
           title="Total Siswa Aktif"
           count={totalStudents}
@@ -155,20 +177,32 @@ export function DashboardView({
           colorClass="text-emerald-700"
           bgLightClass="bg-emerald-50"
           borderClass="border-emerald-200"
-          subtext="Terdaftar di 5 Rombel Kelas"
+          subtext={`Terdaftar di ${classCount} Rombel Kelas`}
           onClick={() => onNavigate('siswa')}
         />
 
         <StatCard
-          title="Hadir Tepat Waktu"
-          count={metrics.hadir}
+          title="Total Hadir"
+          count={metrics.hadirTotal}
           total={totalStudents}
           icon={<CheckCircle className="w-5 h-5" />}
           colorClass="text-emerald-600"
           bgLightClass="bg-emerald-50"
           borderClass="border-emerald-200"
-          subtext="Presensi sebelum batas waktu"
+          subtext={`${metrics.hadir} tepat waktu · ${metrics.terlambat} telat`}
           onClick={() => onNavigate('presensi')}
+        />
+
+        <StatCard
+          title="Belum Absen"
+          count={metrics.belumAbsen}
+          total={totalStudents}
+          icon={<Hourglass className="w-5 h-5" />}
+          colorClass="text-amber-700"
+          bgLightClass="bg-amber-50"
+          borderClass="border-amber-200"
+          subtext="Klik untuk input Izin/Sakit/Alpa"
+          onClick={() => (onOpenAbsentInput ? onOpenAbsentInput('all') : onNavigate('izin_sakit_alpa'))}
         />
 
         <StatCard
@@ -191,8 +225,8 @@ export function DashboardView({
           colorClass="text-purple-600"
           bgLightClass="bg-purple-50"
           borderClass="border-purple-200"
-          subtext="Dengan surat / konfirmasi orang tua"
-          onClick={() => onNavigate('presensi')}
+          subtext="Dengan surat / konfirmasi wali"
+          onClick={() => (onOpenAbsentInput ? onOpenAbsentInput('all') : onNavigate('izin_sakit_alpa'))}
         />
 
         <StatCard
@@ -208,9 +242,9 @@ export function DashboardView({
         />
       </div>
 
-      {/* Middle Row: Prayer Tracker & Class Distribution */}
+      {/* Middle Row: Prayer Tracker & Class Distribution Monitoring */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        <div className="lg:col-span-6">
+        <div className="lg:col-span-5">
           <PrayerTracker
             students={students}
             categories={categories}
@@ -219,15 +253,18 @@ export function DashboardView({
           />
         </div>
 
-        <div className="lg:col-span-6">
+        <div className="lg:col-span-7">
           <ClassOverview
             students={students}
+            categories={categories}
             attendanceRecords={attendanceRecords}
             todayDateStr={todayStr}
             onSelectClass={(cls) => {
               if (onSelectClassFilter) onSelectClassFilter(cls);
               onNavigate('presensi');
             }}
+            onOpenAbsentInput={onOpenAbsentInput}
+            onQuickMarkAbsent={onQuickMarkAbsent}
             onSendWhatsApp={onSendWhatsApp}
           />
         </div>

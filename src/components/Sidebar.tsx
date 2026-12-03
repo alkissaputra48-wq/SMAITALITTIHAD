@@ -13,6 +13,8 @@ import {
   X,
   HardDrive,
   Database,
+  UserMinus,
+  PanelLeftClose,
 } from 'lucide-react';
 
 interface SidebarProps {
@@ -21,6 +23,8 @@ interface SidebarProps {
   currentUser: User;
   isMobileOpen: boolean;
   onCloseMobile: () => void;
+  isDesktopOpen: boolean;
+  onToggleDesktop: () => void;
   totalAlpaToday: number;
   isDriveConnected?: boolean;
 }
@@ -31,13 +35,15 @@ export function Sidebar({
   currentUser,
   isMobileOpen,
   onCloseMobile,
+  isDesktopOpen,
+  onToggleDesktop,
   totalAlpaToday,
   isDriveConnected = false,
 }: SidebarProps) {
   const navItems = [
     {
       id: 'dashboard',
-      label: 'Dashboard Interaktif',
+      label: 'Dashboard & Monitoring',
       icon: <LayoutDashboard className="w-4 h-4" />,
       badge: undefined,
     },
@@ -51,6 +57,12 @@ export function Sidebar({
       id: 'presensi',
       label: 'Presensi Harian',
       icon: <CalendarCheck2 className="w-4 h-4" />,
+      badge: undefined,
+    },
+    {
+      id: 'izin_sakit_alpa',
+      label: 'Input Izin / Sakit / Alpa',
+      icon: <UserMinus className="w-4 h-4 text-amber-400" />,
       badge: undefined,
     },
     {
@@ -113,35 +125,50 @@ export function Sidebar({
         />
       )}
 
-      {/* Sidebar aside */}
+      {/* Sidebar aside - collapsible on both mobile and desktop */}
       <aside
-        className={`fixed top-0 bottom-0 left-0 z-50 w-64 bg-slate-900 text-slate-300 flex flex-col justify-between transition-transform duration-300 lg:translate-x-0 ${
+        className={`fixed top-0 bottom-0 left-0 z-50 w-64 bg-slate-900 text-slate-300 flex flex-col justify-between transition-transform duration-200 border-r border-slate-800 shadow-2xl lg:shadow-none ${
           isMobileOpen ? 'translate-x-0' : '-translate-x-full'
-        } border-r border-slate-800 shadow-2xl lg:shadow-none`}
+        } ${isDesktopOpen ? 'lg:translate-x-0' : 'lg:-translate-x-full'}`}
       >
         <div>
-          {/* Top Header Mobile Close */}
+          {/* Top Header with Desktop Collapse & Mobile Close */}
           <div className="flex items-center justify-between p-4 border-b border-slate-800/80">
-            <div className="flex items-center gap-2">
-              <div className="w-7 h-7 rounded-lg bg-emerald-600 text-white flex items-center justify-center font-bold text-xs">
+            <div className="flex items-center gap-2 min-w-0">
+              <div className="w-7 h-7 rounded-lg bg-emerald-600 text-white flex items-center justify-center font-bold text-xs shrink-0">
                 IT
               </div>
-              <div>
-                <p className="font-extrabold text-white text-xs tracking-wider uppercase">SMA IT AL ITTIHAD</p>
-                <p className="text-[10px] text-emerald-400 font-mono">Presensi Digital v2.4</p>
+              <div className="min-w-0">
+                <p className="font-extrabold text-white text-xs tracking-wider uppercase truncate">
+                  SMA IT AL ITTIHAD
+                </p>
+                <p className="text-[10px] text-emerald-400 font-medium truncate">Presensi Digital</p>
               </div>
             </div>
 
             <button
+              type="button"
+              onClick={onToggleDesktop}
+              title="Tutup Menu Samping"
+              className="hidden lg:inline-flex p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition cursor-pointer"
+              aria-label="Tutup Menu"
+            >
+              <PanelLeftClose className="w-4 h-4" />
+            </button>
+
+            <button
+              type="button"
               onClick={onCloseMobile}
-              className="p-1 rounded-lg text-slate-400 hover:text-white lg:hidden"
+              title="Tutup Menu"
+              className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 lg:hidden transition cursor-pointer"
+              aria-label="Tutup Menu"
             >
               <X className="w-5 h-5" />
             </button>
           </div>
 
           {/* Nav List */}
-          <nav className="p-3 space-y-1 overflow-y-auto max-h-[calc(100vh-170px)]">
+          <nav className="p-3 space-y-1 overflow-y-auto max-h-[calc(100vh-150px)]">
             <div className="px-3 py-1.5 text-[10px] font-bold text-slate-400 uppercase tracking-widest">
               Menu Utama
             </div>
@@ -156,27 +183,29 @@ export function Sidebar({
                     onTabChange(item.id);
                     onCloseMobile();
                   }}
-                  className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-xs font-semibold transition-all ${
+                  className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-xs font-semibold transition-all cursor-pointer ${
                     isActive
                       ? 'bg-gradient-to-r from-emerald-600 to-teal-700 text-white shadow-md shadow-emerald-950 font-bold'
                       : 'text-slate-400 hover:text-white hover:bg-slate-800/70'
                   }`}
                 >
-                  <div className="flex items-center gap-2.5">
-                    <span className={isActive ? 'text-white' : 'text-slate-400'}>
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <span className={`shrink-0 ${isActive ? 'text-white' : 'text-slate-400'}`}>
                       {item.icon}
                     </span>
-                    <span>{item.label}</span>
+                    <span className="truncate">{item.label}</span>
                   </div>
 
                   {item.badge && (
                     <span
-                      className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                      className={`px-2 py-0.5 rounded-md text-[10px] font-bold shrink-0 ${
                         item.badge === 'Live'
-                          ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/40'
+                          ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
                           : item.badge === 'Aktif'
                           ? 'bg-blue-500/20 text-blue-300 border border-blue-500/40'
-                          : 'bg-rose-500/20 text-rose-400 border border-rose-500/40 animate-pulse'
+                          : item.badge === 'Sync'
+                          ? 'bg-teal-500/20 text-teal-300 border border-teal-500/40'
+                          : 'bg-rose-500/20 text-rose-300 border border-rose-500/40'
                       }`}
                     >
                       {item.badge}
@@ -196,7 +225,7 @@ export function Sidebar({
             </div>
             <div className="overflow-hidden">
               <p className="text-xs font-bold text-white truncate">{currentUser.name}</p>
-              <p className="text-[10px] text-amber-400 font-medium capitalize">
+              <p className="text-[10px] text-amber-400 font-medium capitalize truncate">
                 {currentUser.role.replace('_', ' ')}
               </p>
             </div>

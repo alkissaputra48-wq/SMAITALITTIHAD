@@ -44,6 +44,7 @@ import { ApiConfigView } from './components/Sync/ApiConfigView';
 import { UserManagement } from './components/Auth/UserManagement';
 import { LoginModal } from './components/Auth/LoginModal';
 import { DatabaseManagerView } from './components/Database/DatabaseManagerView';
+import { AbsentInputView } from './components/Attendance/AbsentInputView';
 
 export default function App() {
   // Mandatory Admin-Only Session State (held in memory only; requires admin login on entry)
@@ -62,8 +63,10 @@ export default function App() {
   const [isDbSyncing, setIsDbSyncing] = useState<boolean>(true);
   const [currentTab, setCurrentTab] = useState<string>('dashboard');
   const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState<boolean>(false);
+  const [isDesktopSidebarOpen, setIsDesktopSidebarOpen] = useState<boolean>(true);
   const [isManualModalOpen, setIsManualModalOpen] = useState<boolean>(false);
   const [selectedClassFilter, setSelectedClassFilter] = useState<string>('all');
+  const [absentClassFilter, setAbsentClassFilter] = useState<string>('all');
 
   // Google Drive OAuth States (in-memory access token only)
   const [driveUser, setDriveUser] = useState<FirebaseUser | null>(null);
@@ -251,6 +254,54 @@ export default function App() {
     setAttendanceRecords((prev) => [newRecord, ...prev]);
     FirestoreService.saveAttendanceRecord(newRecord).catch(console.warn);
   }, []);
+
+  const handleBatchAddAttendance = useCallback(async (recordsData: Omit<AttendanceRecord, 'id'>[]) => {
+    if (recordsData.length === 0) return;
+    const nowMs = Date.now();
+    const newRecords: AttendanceRecord[] = recordsData.map((rec, idx) => ({
+      ...rec,
+      id: sanitizeDocId(`${rec.studentNis}-${rec.date}-${idx}-${nowMs}`, 'att'),
+    }));
+    setAttendanceRecords((prev) => [...newRecords, ...prev]);
+    await FirestoreService.batchSaveAttendanceRecords(newRecords).catch(console.warn);
+  }, []);
+
+  const handleQuickMarkAbsent = useCallback(
+    (student: Student, status: 'izin' | 'sakit' | 'alpa', categoryId?: string) => {
+      const cat =
+        categories.find((c) => c.id === categoryId) ||
+        categories.find((c) => c.code === 'PAGI') ||
+        categories[0];
+      if (!cat) return;
+      const now = new Date();
+      const timeStr = now.toLocaleTimeString('id-ID', {
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+      });
+      handleAddAttendance({
+        studentId: student.id,
+        studentNis: student.nis,
+        studentName: student.name,
+        classId: student.classId,
+        categoryId: cat.id,
+        categoryName: cat.name,
+        date: now.toISOString().split('T')[0],
+        time: timeStr,
+        status,
+        notes:
+          status === 'sakit'
+            ? 'Sakit (dicatat dari monitoring)'
+            : status === 'izin'
+            ? 'Izin (dicatat dari monitoring)'
+            : 'Alpa (dicatat dari monitoring)',
+        method: 'manual',
+        verifiedBy: currentUser?.name || 'Admin',
+        notifiedParent: false,
+      });
+    },
+    [categories, currentUser?.name, handleAddAttendance]
+  );
 
   const handleBulkImportAttendance = useCallback(
     async (imported: Omit<AttendanceRecord, 'id'>[], fileName = 'upload_presensi.xlsx') => {
@@ -582,10 +633,12 @@ export default function App() {
       <Navbar
         currentUser={currentUser}
         apiConfig={apiConfig}
+        isDesktopSidebarOpen={isDesktopSidebarOpen}
+        onToggleDesktopSidebar={() => setIsDesktopSidebarOpen((prev) => !prev)}
+        onToggleSidebarMobile={() => setIsMobileSidebarOpen((prev) => !prev)}
         onOpenScanner={() => setCurrentTab('scanner')}
         onOpenSync={() => setCurrentTab('sync')}
         onLogout={handleLogout}
-        onToggleSidebarMobile={() => setIsMobileSidebarOpen((prev) => !prev)}
       />
 
       <div className="flex flex-1">
@@ -596,12 +649,18 @@ export default function App() {
           currentUser={currentUser}
           isMobileOpen={isMobileSidebarOpen}
           onCloseMobile={() => setIsMobileSidebarOpen(false)}
+          isDesktopOpen={isDesktopSidebarOpen}
+          onToggleDesktop={() => setIsDesktopSidebarOpen((prev) => !prev)}
           totalAlpaToday={totalAlpaToday}
           isDriveConnected={Boolean(driveAccessToken)}
         />
 
         {/* Main Content Area */}
-        <main className="flex-1 lg:pl-64 p-4 md:p-6 lg:p-8 max-w-[1600px] w-full mx-auto">
+        <main
+          className={`flex-1 ${
+            isDesktopSidebarOpen ? 'lg:pl-64' : 'lg:pl-0'
+          } p-4 md:p-6 lg:p-8 max-w-[1600px] w-full mx-auto transition-[padding] duration-200`}
+        >
           {currentTab === 'dashboard' && (
             <DashboardView
               students={students}
@@ -611,6 +670,11 @@ export default function App() {
               onNavigate={(tab) => setCurrentTab(tab)}
               onQuickScan={() => setCurrentTab('scanner')}
               onManualAttendance={() => setIsManualModalOpen(true)}
+              onOpenAbsentInput={(cls) => {
+                setAbsentClassFilter(cls || 'all');
+                setCurrentTab('izin_sakit_alpa');
+              }}
+              onQuickMarkAbsent={handleQuickMarkAbsent}
               onSyncApi={() => setCurrentTab('sync')}
               onSendWhatsApp={handleSendSingleWhatsApp}
               onSelectClassFilter={(cls) => {
@@ -645,6 +709,25 @@ export default function App() {
               onDeleteRecordsBulk={handleDeleteRecordsBulk}
               onSendWhatsApp={handleSendSingleWhatsApp}
               onClearAttendance={handleClearAllAttendance}
+              onOpenAbsentInput={() => {
+                setAbsentClassFilter(selectedClassFilter || 'all');
+                setCurrentTab('izin_sakit_alpa');
+              }}
+            />
+          )}
+
+          {currentTab === 'izin_sakit_alpa' && (
+            <AbsentInputView
+              students={students}
+              categories={categories}
+              attendanceRecords={attendanceRecords}
+              currentUserId={currentUser.name}
+              initialClassFilter={absentClassFilter}
+              onAddRecord={handleAddAttendance}
+              onBatchAddRecords={handleBatchAddAttendance}
+              onUpdateStatus={handleUpdateStatus}
+              onDeleteRecord={handleDeleteRecord}
+              onSendWhatsApp={handleSendSingleWhatsApp}
             />
           )}
 

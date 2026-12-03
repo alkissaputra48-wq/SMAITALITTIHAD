@@ -12,6 +12,7 @@ import {
   Trash2,
   Clock,
   FileSpreadsheet,
+  UserMinus,
 } from 'lucide-react';
 
 interface AttendanceTableProps {
@@ -28,6 +29,7 @@ interface AttendanceTableProps {
   onDeleteRecordsBulk?: (recordIds: string[]) => void;
   onSendWhatsApp: (record: AttendanceRecord) => void;
   onClearAttendance?: () => void;
+  onOpenAbsentInput?: () => void;
 }
 
 export function AttendanceTable({
@@ -43,6 +45,7 @@ export function AttendanceTable({
   onDeleteRecordsBulk,
   onSendWhatsApp,
   onClearAttendance,
+  onOpenAbsentInput,
 }: AttendanceTableProps) {
   const todayStr = new Date().toISOString().split('T')[0];
 
@@ -77,6 +80,50 @@ export function AttendanceTable({
       return matchDate && matchClass && matchCat && matchStatus && matchSearch;
     });
   }, [records, dateFilter, classFilter, categoryFilter, statusFilter, searchQuery]);
+
+  // Per-class Hadir & Belum Absen summary for selected date & category
+  const perClassMonitoring = useMemo(() => {
+    const targetDate = dateFilter || todayStr;
+    const targetCatId =
+      categoryFilter !== 'all'
+        ? categoryFilter
+        : (categories.find((c) => c.code === 'PAGI') || categories[0])?.id;
+
+    return classes
+      .filter((cls) => classFilter === 'all' || cls === classFilter)
+      .map((cls) => {
+        const clsStudents = students.filter((s) => s.classId === cls && s.status === 'aktif');
+        const clsIds = new Set(clsStudents.map((s) => s.id));
+        const clsRecs = records.filter(
+          (r) =>
+            clsIds.has(r.studentId) &&
+            r.date === targetDate &&
+            (!targetCatId || r.categoryId === targetCatId)
+        );
+        const recByStudent = new Map<string, AttendanceRecord>();
+        clsRecs.forEach((r) => {
+          if (!recByStudent.has(r.studentId)) recByStudent.set(r.studentId, r);
+        });
+
+        let hadir = 0;
+        let belumAbsen = 0;
+        let izinSakitAlpa = 0;
+        clsStudents.forEach((s) => {
+          const rec = recByStudent.get(s.id);
+          if (!rec) belumAbsen++;
+          else if (rec.status === 'hadir' || rec.status === 'terlambat') hadir++;
+          else izinSakitAlpa++;
+        });
+
+        return {
+          classId: cls,
+          total: clsStudents.length,
+          hadir,
+          belumAbsen,
+          izinSakitAlpa,
+        };
+      });
+  }, [classes, classFilter, students, records, dateFilter, todayStr, categoryFilter, categories]);
 
   const allFilteredSelected =
     filteredRecords.length > 0 && filteredRecords.every((r) => selectedIds.has(r.id));
@@ -173,6 +220,17 @@ export function AttendanceTable({
             </button>
           )}
 
+          {onOpenAbsentInput && (
+            <button
+              type="button"
+              onClick={onOpenAbsentInput}
+              className="flex items-center gap-1.5 px-3.5 py-2 bg-amber-50 hover:bg-amber-100 text-amber-800 font-bold text-xs rounded-xl border border-amber-200 transition cursor-pointer"
+            >
+              <UserMinus className="w-4 h-4 text-amber-700" />
+              <span>Input Izin / Sakit / Alpa</span>
+            </button>
+          )}
+
           <button
             onClick={() => setIsManualModalOpen(true)}
             className="flex items-center gap-1.5 px-4 py-2 bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-xs rounded-xl shadow-sm transition active:scale-95 cursor-pointer"
@@ -182,6 +240,39 @@ export function AttendanceTable({
           </button>
         </div>
       </div>
+
+      {/* Per-Class Hadir & Belum Absen Monitoring Summary */}
+      {perClassMonitoring.length > 0 && (
+        <div className="bg-white p-4 rounded-2xl border border-slate-200/80 shadow-sm">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+            <h3 className="text-xs font-bold text-slate-800 uppercase tracking-wider">
+              Ringkasan Per Kelas ({dateFilter || todayStr})
+            </h3>
+            <span className="text-[11px] text-slate-500">
+              {categoryFilter === 'all'
+                ? 'Sesi Utama (Presensi Pagi)'
+                : categories.find((c) => c.id === categoryFilter)?.name}
+            </span>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
+            {perClassMonitoring.map((clsRow) => (
+              <div
+                key={clsRow.classId}
+                className="p-3 rounded-xl border border-slate-200 bg-slate-50/70 flex items-center justify-between gap-2 text-xs tabular-nums"
+              >
+                <div>
+                  <p className="font-bold text-slate-900">Kelas {clsRow.classId}</p>
+                  <p className="text-[11px] text-slate-500">{clsRow.total} Siswa aktif</p>
+                </div>
+                <div className="text-right font-mono">
+                  <p className="font-bold text-emerald-700">{clsRow.hadir} Hadir</p>
+                  <p className="font-bold text-amber-700">{clsRow.belumAbsen} Belum Absen</p>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Advanced Filter Bar */}
       <div className="bg-white p-4 rounded-2xl border border-slate-200/80 shadow-sm space-y-3">
