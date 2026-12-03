@@ -21,6 +21,36 @@ const STORAGE_KEYS = {
   LETTERHEAD: 'alittihad_letterhead_config',
 };
 
+function safeGetItem(key: string): string | null {
+  try {
+    return typeof window !== 'undefined' && window.localStorage
+      ? window.localStorage.getItem(key)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function safeSetItem(key: string, value: string): void {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(key, value);
+    }
+  } catch {
+    // Ignore storage quota or security restrictions
+  }
+}
+
+function safeClearStorage(): void {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.clear();
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 // Default Kop Surat & Logo Config
 export const DEFAULT_LETTERHEAD: LetterheadConfig = {
   yayasanName: 'YAYASAN KESATUAN PENDIDIKAN ISLAM AL ITTIHAD',
@@ -453,7 +483,7 @@ export function generateSeedAttendance(students: Student[], categories: Attendan
 
 export const StorageService = {
   getCurrentUser(): User {
-    const saved = localStorage.getItem(STORAGE_KEYS.CURRENT_USER);
+    const saved = safeGetItem(STORAGE_KEYS.CURRENT_USER);
     if (saved) {
       try {
         return JSON.parse(saved);
@@ -465,11 +495,11 @@ export const StorageService = {
   },
 
   setCurrentUser(user: User) {
-    localStorage.setItem(STORAGE_KEYS.CURRENT_USER, JSON.stringify(user));
+    safeSetItem(STORAGE_KEYS.CURRENT_USER, JSON.stringify(user));
   },
 
   getUsers(): User[] {
-    const saved = localStorage.getItem(STORAGE_KEYS.USERS);
+    const saved = safeGetItem(STORAGE_KEYS.USERS);
     if (saved) {
       try {
         return JSON.parse(saved);
@@ -477,16 +507,16 @@ export const StorageService = {
         // fallback
       }
     }
-    localStorage.setItem(STORAGE_KEYS.USERS, JSON.stringify(DEFAULT_USERS));
+    safeSetItem(STORAGE_KEYS.USERS, JSON.stringify(DEFAULT_USERS));
     return DEFAULT_USERS;
   },
 
   saveUsers(users: User[]) {
-    localStorage.setItem(STORAGE_KEYS.USERS, JSON.stringify(users));
+    safeSetItem(STORAGE_KEYS.USERS, JSON.stringify(users));
   },
 
   getCategories(): AttendanceCategory[] {
-    const saved = localStorage.getItem(STORAGE_KEYS.CATEGORIES);
+    const saved = safeGetItem(STORAGE_KEYS.CATEGORIES);
     if (saved) {
       try {
         return JSON.parse(saved);
@@ -494,16 +524,16 @@ export const StorageService = {
         // fallback
       }
     }
-    localStorage.setItem(STORAGE_KEYS.CATEGORIES, JSON.stringify(DEFAULT_CATEGORIES));
+    safeSetItem(STORAGE_KEYS.CATEGORIES, JSON.stringify(DEFAULT_CATEGORIES));
     return DEFAULT_CATEGORIES;
   },
 
   saveCategories(categories: AttendanceCategory[]) {
-    localStorage.setItem(STORAGE_KEYS.CATEGORIES, JSON.stringify(categories));
+    safeSetItem(STORAGE_KEYS.CATEGORIES, JSON.stringify(categories));
   },
 
   getStudents(): Student[] {
-    const saved = localStorage.getItem(STORAGE_KEYS.STUDENTS);
+    const saved = safeGetItem(STORAGE_KEYS.STUDENTS);
     if (saved) {
       try {
         const parsed = JSON.parse(saved);
@@ -516,16 +546,16 @@ export const StorageService = {
         // fallback
       }
     }
-    localStorage.setItem(STORAGE_KEYS.STUDENTS, JSON.stringify(ALL_INITIAL_STUDENTS));
+    safeSetItem(STORAGE_KEYS.STUDENTS, JSON.stringify(ALL_INITIAL_STUDENTS));
     return ALL_INITIAL_STUDENTS;
   },
 
   saveStudents(students: Student[]) {
-    localStorage.setItem(STORAGE_KEYS.STUDENTS, JSON.stringify(students));
+    safeSetItem(STORAGE_KEYS.STUDENTS, JSON.stringify(students));
   },
 
   getAttendance(): AttendanceRecord[] {
-    const saved = localStorage.getItem(STORAGE_KEYS.ATTENDANCE);
+    const saved = safeGetItem(STORAGE_KEYS.ATTENDANCE);
     if (saved) {
       try {
         const parsed = JSON.parse(saved);
@@ -539,11 +569,11 @@ export const StorageService = {
   },
 
   saveAttendance(attendance: AttendanceRecord[]) {
-    localStorage.setItem(STORAGE_KEYS.ATTENDANCE, JSON.stringify(attendance));
+    safeSetItem(STORAGE_KEYS.ATTENDANCE, JSON.stringify(attendance));
   },
 
   getLetterhead(): LetterheadConfig {
-    const saved = localStorage.getItem(STORAGE_KEYS.LETTERHEAD);
+    const saved = safeGetItem(STORAGE_KEYS.LETTERHEAD);
     if (saved) {
       try {
         return JSON.parse(saved);
@@ -551,16 +581,16 @@ export const StorageService = {
         // fallback
       }
     }
-    localStorage.setItem(STORAGE_KEYS.LETTERHEAD, JSON.stringify(DEFAULT_LETTERHEAD));
+    safeSetItem(STORAGE_KEYS.LETTERHEAD, JSON.stringify(DEFAULT_LETTERHEAD));
     return DEFAULT_LETTERHEAD;
   },
 
   saveLetterhead(letterhead: LetterheadConfig) {
-    localStorage.setItem(STORAGE_KEYS.LETTERHEAD, JSON.stringify(letterhead));
+    safeSetItem(STORAGE_KEYS.LETTERHEAD, JSON.stringify(letterhead));
   },
 
   getApiConfig(): ApiSyncConfig {
-    const saved = localStorage.getItem(STORAGE_KEYS.API_CONFIG);
+    const saved = safeGetItem(STORAGE_KEYS.API_CONFIG);
     if (saved) {
       try {
         return JSON.parse(saved);
@@ -578,16 +608,16 @@ export const StorageService = {
       syncStatus: 'idle',
       lastSyncMessage: 'Tersambung dengan Server Pusat Yayasan Kesatuan Pendidikan Islam Al Ittihad',
     };
-    localStorage.setItem(STORAGE_KEYS.API_CONFIG, JSON.stringify(defaultConfig));
+    safeSetItem(STORAGE_KEYS.API_CONFIG, JSON.stringify(defaultConfig));
     return defaultConfig;
   },
 
   saveApiConfig(config: ApiSyncConfig) {
-    localStorage.setItem(STORAGE_KEYS.API_CONFIG, JSON.stringify(config));
+    safeSetItem(STORAGE_KEYS.API_CONFIG, JSON.stringify(config));
   },
 
   getSyncLogs(): SyncLog[] {
-    const saved = localStorage.getItem(STORAGE_KEYS.SYNC_LOGS);
+    const saved = safeGetItem(STORAGE_KEYS.SYNC_LOGS);
     if (saved) {
       try {
         return JSON.parse(saved);
@@ -605,16 +635,16 @@ export const StorageService = {
         message: 'Presensi Sesi Pagi Kelas XII 1 berhasil disinkronkan ke Cloud Pusdatin.',
       },
     ];
-    localStorage.setItem(STORAGE_KEYS.SYNC_LOGS, JSON.stringify(defaultLogs));
+    safeSetItem(STORAGE_KEYS.SYNC_LOGS, JSON.stringify(defaultLogs));
     return defaultLogs;
   },
 
   saveSyncLogs(logs: SyncLog[]) {
-    localStorage.setItem(STORAGE_KEYS.SYNC_LOGS, JSON.stringify(logs));
+    safeSetItem(STORAGE_KEYS.SYNC_LOGS, JSON.stringify(logs));
   },
 
   getNotifications(): NotificationLog[] {
-    const saved = localStorage.getItem(STORAGE_KEYS.NOTIFICATIONS);
+    const saved = safeGetItem(STORAGE_KEYS.NOTIFICATIONS);
     if (saved) {
       try {
         return JSON.parse(saved);
@@ -626,17 +656,17 @@ export const StorageService = {
   },
 
   saveNotifications(logs: NotificationLog[]) {
-    localStorage.setItem(STORAGE_KEYS.NOTIFICATIONS, JSON.stringify(logs));
+    safeSetItem(STORAGE_KEYS.NOTIFICATIONS, JSON.stringify(logs));
   },
 
   resetToDefault() {
-    localStorage.clear();
+    safeClearStorage();
     const emptyAttendance: AttendanceRecord[] = [];
-    localStorage.setItem(STORAGE_KEYS.USERS, JSON.stringify(DEFAULT_USERS));
-    localStorage.setItem(STORAGE_KEYS.CATEGORIES, JSON.stringify(DEFAULT_CATEGORIES));
-    localStorage.setItem(STORAGE_KEYS.STUDENTS, JSON.stringify(ALL_INITIAL_STUDENTS));
-    localStorage.setItem(STORAGE_KEYS.ATTENDANCE, JSON.stringify(emptyAttendance));
-    localStorage.setItem(STORAGE_KEYS.LETTERHEAD, JSON.stringify(DEFAULT_LETTERHEAD));
+    safeSetItem(STORAGE_KEYS.USERS, JSON.stringify(DEFAULT_USERS));
+    safeSetItem(STORAGE_KEYS.CATEGORIES, JSON.stringify(DEFAULT_CATEGORIES));
+    safeSetItem(STORAGE_KEYS.STUDENTS, JSON.stringify(ALL_INITIAL_STUDENTS));
+    safeSetItem(STORAGE_KEYS.ATTENDANCE, JSON.stringify(emptyAttendance));
+    safeSetItem(STORAGE_KEYS.LETTERHEAD, JSON.stringify(DEFAULT_LETTERHEAD));
     return {
       users: DEFAULT_USERS,
       categories: DEFAULT_CATEGORIES,
