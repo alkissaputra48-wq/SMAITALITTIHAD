@@ -64,46 +64,9 @@
       },
       "required": ["id", "name", "code", "startTime", "endTime"]
     },
-    "AdminUser": {
-      "title": "AdminUser",
-      "description": "Authorized admin & operator account synchronized across devices",
-      "type": "object",
-      "properties": {
-        "id": { "type": "string", "maxLength": 128 },
-        "username": { "type": "string", "maxLength": 64 },
-        "name": { "type": "string", "maxLength": 150 },
-        "role": { "type": "string", "enum": ["super_admin", "guru", "staf_tu"] },
-        "isAdmin": { "type": "boolean" },
-        "passwordHash": { "type": "string", "maxLength": 128 },
-        "email": { "type": "string", "maxLength": 150 },
-        "avatar": { "type": "string", "maxLength": 500 },
-        "createdAt": { "type": "string", "maxLength": 40 },
-        "lastLoginAt": { "type": "string", "maxLength": 40 }
-      },
-      "required": ["id", "username", "name", "role"]
-    },
-    "SharedUploadBatch": {
-      "title": "SharedUploadBatch",
-      "description": "Shared uploaded Excel/batch data synchronized across all admins",
-      "type": "object",
-      "properties": {
-        "id": { "type": "string", "maxLength": 128 },
-        "title": { "type": "string", "maxLength": 200 },
-        "fileName": { "type": "string", "maxLength": 200 },
-        "dataType": { "type": "string", "enum": ["students", "attendance", "document"] },
-        "recordCount": { "type": "number" },
-        "targetIds": { "type": "array" },
-        "uploadedBy": { "type": "string", "maxLength": 100 },
-        "uploadedByName": { "type": "string", "maxLength": 150 },
-        "uploadedAt": { "type": "string", "maxLength": 50 },
-        "notes": { "type": "string", "maxLength": 500 },
-        "summaryPreview": { "type": "string", "maxLength": 500 }
-      },
-      "required": ["id", "title", "fileName", "dataType", "uploadedBy", "uploadedAt"]
-    },
     "LetterheadConfig": {
       "title": "LetterheadConfig",
-      "description": "Kop surat, school identity, and system configuration",
+      "description": "Kop surat, school identity, admin user entries (usr-*), upload batches (upl-*), and system init doc",
       "type": "object",
       "properties": {
         "yayasanName": { "type": "string" },
@@ -136,17 +99,9 @@
       "schema": { "$ref": "#/entities/AttendanceCategory" },
       "description": "Configurable attendance sessions and prayer schedules"
     },
-    "/users/{userId}": {
-      "schema": { "$ref": "#/entities/AdminUser" },
-      "description": "Authorized admin accounts synced across admin sessions"
-    },
-    "/uploads/{uploadId}": {
-      "schema": { "$ref": "#/entities/SharedUploadBatch" },
-      "description": "Shared database upload batches and file logs"
-    },
     "/settings/{settingId}": {
       "schema": { "$ref": "#/entities/LetterheadConfig" },
-      "description": "Kop surat, logo, and system initialization configuration"
+      "description": "Kop surat, system init, synced admin accounts (usr-*), and shared upload batches (upl-*)"
     }
   }
 }

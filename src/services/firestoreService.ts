@@ -31,9 +31,18 @@ const COLLECTIONS = {
   ATTENDANCE: 'attendance',
   CATEGORIES: 'categories',
   SETTINGS: 'settings',
-  USERS: 'users',
-  UPLOADS: 'uploads',
 };
+
+const USER_DOC_PREFIX = 'usr-';
+const UPLOAD_DOC_PREFIX = 'upl-';
+
+function toUserDocId(userId: string): string {
+  return userId.startsWith(USER_DOC_PREFIX) ? userId : `${USER_DOC_PREFIX}${userId}`;
+}
+
+function toUploadDocId(uploadId: string): string {
+  return uploadId.startsWith(UPLOAD_DOC_PREFIX) ? uploadId : `${UPLOAD_DOC_PREFIX}${uploadId}`;
+}
 
 function stripUndefined<T>(obj: T): T {
   if (obj === null || typeof obj !== 'object') return obj;
@@ -73,14 +82,15 @@ export const FirestoreService = {
    */
   async initializeDatabaseIfEmpty(): Promise<void> {
     try {
-      // Ensure admin users exist even on existing deployments
-      const usersSnapshot = await getDocs(collection(db, COLLECTIONS.USERS));
-      if (usersSnapshot.empty) {
+      // Check existing settings docs (letterhead, system, usr-*, upl-*)
+      const settingsSnap = await getDocs(collection(db, COLLECTIONS.SETTINGS));
+      const hasAnyUser = settingsSnap.docs.some((d) => d.id.startsWith(USER_DOC_PREFIX));
+      if (!hasAnyUser) {
         await commitBatchedWrites(
           DEFAULT_USERS.map((u) => ({
             type: 'set',
-            ref: doc(db, COLLECTIONS.USERS, u.id),
-            data: u,
+            ref: doc(db, COLLECTIONS.SETTINGS, toUserDocId(u.id)),
+            data: { ...u, _kind: 'user' },
           }))
         );
       }
@@ -89,7 +99,6 @@ export const FirestoreService = {
       const systemSnap = await getDoc(systemRef);
 
       if (!systemSnap.exists()) {
-        // First-ever database bootstrap
         const studentsSnapshot = await getDocs(collection(db, COLLECTIONS.STUDENTS));
         if (studentsSnapshot.empty) {
           await commitBatchedWrites(
@@ -196,42 +205,52 @@ export const FirestoreService = {
   },
 
   /**
-   * Real-time listener for admin/operator accounts
+   * Real-time listener for admin/operator accounts (stored in settings/usr-*)
    */
   subscribeUsers(callback: (users: User[]) => void): () => void {
-    const colRef = collection(db, COLLECTIONS.USERS);
+    const colRef = collection(db, COLLECTIONS.SETTINGS);
     return onSnapshot(
       colRef,
       (snapshot) => {
         const users: User[] = [];
         snapshot.forEach((d) => {
-          users.push(d.data() as User);
+          if (d.id.startsWith(USER_DOC_PREFIX)) {
+            const raw = d.data() as User & { _kind?: string };
+            const { _kind, ...userObj } = raw;
+            void _kind;
+            users.push(userObj);
+          }
         });
         callback(users);
       },
       (error) => {
-        handleFirestoreError(error, OperationType.LIST, COLLECTIONS.USERS);
+        handleFirestoreError(error, OperationType.LIST, COLLECTIONS.SETTINGS);
       }
     );
   },
 
   /**
-   * Real-time listener for shared uploads
+   * Real-time listener for shared uploads (stored in settings/upl-*)
    */
   subscribeUploads(callback: (uploads: SharedUploadBatch[]) => void): () => void {
-    const colRef = collection(db, COLLECTIONS.UPLOADS);
+    const colRef = collection(db, COLLECTIONS.SETTINGS);
     return onSnapshot(
       colRef,
       (snapshot) => {
         const uploads: SharedUploadBatch[] = [];
         snapshot.forEach((d) => {
-          uploads.push(d.data() as SharedUploadBatch);
+          if (d.id.startsWith(UPLOAD_DOC_PREFIX)) {
+            const raw = d.data() as SharedUploadBatch & { _kind?: string };
+            const { _kind, ...uploadObj } = raw;
+            void _kind;
+            uploads.push(uploadObj);
+          }
         });
         uploads.sort((a, b) => b.uploadedAt.localeCompare(a.uploadedAt));
         callback(uploads);
       },
       (error) => {
-        handleFirestoreError(error, OperationType.LIST, COLLECTIONS.UPLOADS);
+        handleFirestoreError(error, OperationType.LIST, COLLECTIONS.SETTINGS);
       }
     );
   },
@@ -445,10 +464,11 @@ export const FirestoreService = {
    * Save or update user account
    */
   async saveUser(user: User): Promise<void> {
+    const docId = toUserDocId(user.id);
     try {
-      await setDoc(doc(db, COLLECTIONS.USERS, user.id), stripUndefined(user));
+      await setDoc(doc(db, COLLECTIONS.SETTINGS, docId), stripUndefined({ ...user, _kind: 'user' }));
     } catch (error) {
-      handleFirestoreError(error, OperationType.WRITE, `${COLLECTIONS.USERS}/${user.id}`);
+      handleFirestoreError(error, OperationType.WRITE, `${COLLECTIONS.SETTINGS}/${docId}`);
     }
   },
 
@@ -456,10 +476,11 @@ export const FirestoreService = {
    * Delete user account
    */
   async deleteUser(userId: string): Promise<void> {
+    const docId = toUserDocId(userId);
     try {
-      await deleteDoc(doc(db, COLLECTIONS.USERS, userId));
+      await deleteDoc(doc(db, COLLECTIONS.SETTINGS, docId));
     } catch (error) {
-      handleFirestoreError(error, OperationType.DELETE, `${COLLECTIONS.USERS}/${userId}`);
+      handleFirestoreError(error, OperationType.DELETE, `${COLLECTIONS.SETTINGS}/${docId}`);
     }
   },
 
@@ -467,10 +488,11 @@ export const FirestoreService = {
    * Save shared upload batch log
    */
   async saveUploadBatch(batch: SharedUploadBatch): Promise<void> {
+    const docId = toUploadDocId(batch.id);
     try {
-      await setDoc(doc(db, COLLECTIONS.UPLOADS, batch.id), stripUndefined(batch));
+      await setDoc(doc(db, COLLECTIONS.SETTINGS, docId), stripUndefined({ ...batch, _kind: 'upload' }));
     } catch (error) {
-      handleFirestoreError(error, OperationType.WRITE, `${COLLECTIONS.UPLOADS}/${batch.id}`);
+      handleFirestoreError(error, OperationType.WRITE, `${COLLECTIONS.SETTINGS}/${docId}`);
     }
   },
 
@@ -478,6 +500,7 @@ export const FirestoreService = {
    * Delete shared upload batch (optionally also removes all linked student/attendance records)
    */
   async deleteUploadBatch(upload: SharedUploadBatch, removeLinkedRecords: boolean): Promise<void> {
+    const docId = toUploadDocId(upload.id);
     try {
       if (removeLinkedRecords && upload.targetIds && upload.targetIds.length > 0) {
         if (upload.dataType === 'students') {
@@ -486,9 +509,9 @@ export const FirestoreService = {
           await this.deleteAttendanceByIds(upload.targetIds);
         }
       }
-      await deleteDoc(doc(db, COLLECTIONS.UPLOADS, upload.id));
+      await deleteDoc(doc(db, COLLECTIONS.SETTINGS, docId));
     } catch (error) {
-      handleFirestoreError(error, OperationType.DELETE, `${COLLECTIONS.UPLOADS}/${upload.id}`);
+      handleFirestoreError(error, OperationType.DELETE, `${COLLECTIONS.SETTINGS}/${docId}`);
     }
   },
 
@@ -504,15 +527,15 @@ export const FirestoreService = {
   },
 
   /**
-   * Restore initial SMA IT AL ITTIHAD XII 1 database (students, categories, letterhead; clean attendance)
+   * Restore initial SMA IT AL ITTIHAD XII 1 database (students, categories, letterhead; clean attendance & uploads)
    */
   async resetDatabaseToFactory(): Promise<void> {
     try {
-      const [studentsSnap, attSnap, catsSnap, uploadsSnap] = await Promise.all([
+      const [studentsSnap, attSnap, catsSnap, settingsSnap] = await Promise.all([
         getDocs(collection(db, COLLECTIONS.STUDENTS)),
         getDocs(collection(db, COLLECTIONS.ATTENDANCE)),
         getDocs(collection(db, COLLECTIONS.CATEGORIES)),
-        getDocs(collection(db, COLLECTIONS.UPLOADS)),
+        getDocs(collection(db, COLLECTIONS.SETTINGS)),
       ]);
 
       const ops: Array<
@@ -522,7 +545,11 @@ export const FirestoreService = {
       studentsSnap.forEach((d) => ops.push({ type: 'delete', ref: d.ref }));
       attSnap.forEach((d) => ops.push({ type: 'delete', ref: d.ref }));
       catsSnap.forEach((d) => ops.push({ type: 'delete', ref: d.ref }));
-      uploadsSnap.forEach((d) => ops.push({ type: 'delete', ref: d.ref }));
+      settingsSnap.forEach((d) => {
+        if (d.id.startsWith(UPLOAD_DOC_PREFIX)) {
+          ops.push({ type: 'delete', ref: d.ref });
+        }
+      });
 
       STUDENTS_XII_1.forEach((s) =>
         ops.push({ type: 'set', ref: doc(db, COLLECTIONS.STUDENTS, s.id), data: s })
