@@ -1,5 +1,16 @@
 export type UserRole = 'super_admin' | 'guru' | 'staf_tu' | 'walas';
 
+export interface UserSessionInfo {
+  sessionId: string;
+  isActive: boolean;
+  isSplitScreen: boolean;
+  deviceLabel: string;
+  screenInfo?: string;
+  currentTab?: string;
+  currentTabLabel?: string;
+  lastSeenAt: string;
+}
+
 export interface User {
   id: string;
   username: string;
@@ -15,8 +26,12 @@ export interface User {
   createdAt?: string;
   lastLoginAt?: string;
   isOnline?: boolean;
+  isSplitScreen?: boolean;
   lastSeenAt?: string;
   activeSessionId?: string;
+  currentTab?: string;
+  currentTabLabel?: string;
+  activeSessions?: Record<string, UserSessionInfo>;
 }
 
 export interface StudentOrganization {
@@ -110,6 +125,35 @@ export interface SharedAnnouncement {
   authorRole: UserRole;
   createdAt: string;
   updatedAt?: string;
+}
+
+export type AdminAlertType =
+  | 'membagi_layar'
+  | 'keluar_browser'
+  | 'buat_tab_baru'
+  | 'keluar_aplikasi'
+  | 'kembali_aktif'
+  | 'login_ganda'
+  | 'pindah_tab'
+  | 'logout';
+
+export interface AdminPresenceAlert {
+  id: string;
+  userId: string;
+  username?: string;
+  userName: string;
+  userRole: UserRole;
+  assignedClassId?: string;
+  type: AdminAlertType;
+  message: string;
+  deviceLabel?: string;
+  screenInfo?: string;
+  fromTab?: string;
+  toTab?: string;
+  sessionId?: string;
+  activeSessionCount?: number;
+  createdAt: string;
+  isRead?: boolean;
 }
 
 export interface NotificationLog {

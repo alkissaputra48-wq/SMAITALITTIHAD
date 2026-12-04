@@ -31,6 +31,7 @@ interface SidebarProps {
   onToggleDesktop: () => void;
   totalAlpaToday: number;
   pendingUsersCount?: number;
+  unreadAlertsCount?: number;
   pinnedAnnouncementsCount?: number;
   isDriveConnected?: boolean;
 }
@@ -45,6 +46,7 @@ export function Sidebar({
   onToggleDesktop,
   totalAlpaToday,
   pendingUsersCount = 0,
+  unreadAlertsCount = 0,
   pinnedAnnouncementsCount = 0,
   isDriveConnected = false,
 }: SidebarProps) {
@@ -154,9 +156,16 @@ export function Sidebar({
     },
     {
       id: 'akses',
-      label: 'Pengaturan & Kelola Admin',
+      label: 'Kontrol & Kelola Admin',
       icon: <ShieldCheck className="w-4 h-4" />,
-      badge: pendingUsersCount > 0 ? `${pendingUsersCount} ACC` : undefined,
+      badge:
+        unreadAlertsCount > 0 && pendingUsersCount > 0
+          ? `${pendingUsersCount} ACC · ${unreadAlertsCount}`
+          : unreadAlertsCount > 0
+          ? `${unreadAlertsCount} Notif`
+          : pendingUsersCount > 0
+          ? `${pendingUsersCount} ACC`
+          : undefined,
       superAdminOnly: true,
     },
   ].filter((item) => isSuperAdmin || (!item.superAdminOnly && allowedMenus.has(item.id)));

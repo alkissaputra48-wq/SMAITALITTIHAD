@@ -101,7 +101,7 @@
     },
     "/settings/{settingId}": {
       "schema": { "$ref": "#/entities/LetterheadConfig" },
-      "description": "Kop surat, system init, synced admin accounts (usr-*), shared upload batches (upl-*), organizations (org-*), and shared announcements/notes (ann-*)"
+      "description": "Kop surat, system init, synced admin accounts (usr-*), shared upload batches (upl-*), organizations (org-*), shared announcements/notes (ann-*), and admin session alerts (alt-*)"
     }
   }
 }

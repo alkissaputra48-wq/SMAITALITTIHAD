@@ -17,6 +17,9 @@ import {
   SharedUploadBatch,
   StudentOrganization,
   SharedAnnouncement,
+  AdminAlertType,
+  AdminPresenceAlert,
+  UserSessionInfo,
 } from './types';
 import { StorageService } from './services/storage';
 import { ApiSyncService } from './services/apiSyncService';
@@ -24,6 +27,22 @@ import { FirestoreService } from './services/firestoreService';
 import { sanitizeDocId } from './services/crypto';
 import { getLocalDateStr } from './utils/dateUtils';
 import { getUserAllowedMenus } from './utils/permissions';
+import {
+  getUserPresenceSummary,
+  detectSplitScreen,
+  getDeviceLabel,
+  getTabDisplayLabel,
+} from './utils/presence';
+import {
+  ShieldAlert,
+  MonitorSmartphone,
+  SplitSquareHorizontal,
+  LogOut as LogOutIcon,
+  ArrowLeftRight,
+  PlusSquare,
+  AlertOctagon,
+  X,
+} from 'lucide-react';
 import {
   testFirestoreConnection,
   initDriveAuth,
@@ -86,6 +105,17 @@ export default function App() {
   const [isManualModalOpen, setIsManualModalOpen] = useState<boolean>(false);
   const [selectedClassFilter, setSelectedClassFilter] = useState<string>('all');
   const [absentClassFilter, setAbsentClassFilter] = useState<string>('all');
+  const [presenceAlerts, setPresenceAlerts] = useState<AdminPresenceAlert[]>([]);
+  const [dismissedAlertIds, setDismissedAlertIds] = useState<Set<string>>(() => new Set());
+  const [proctorSoundEnabled, setProctorSoundEnabled] = useState<boolean>(() => {
+    try {
+      return typeof window !== 'undefined' && window.localStorage
+        ? window.localStorage.getItem('alittihad_proctor_sound') !== 'false'
+        : true;
+    } catch {
+      return true;
+    }
+  });
 
   // Google Drive OAuth States (in-memory access token only)
   const [driveUser, setDriveUser] = useState<FirebaseUser | null>(null);
@@ -93,44 +123,432 @@ export default function App() {
   const [isDriveLoggingIn, setIsDriveLoggingIn] = useState<boolean>(false);
 
   const todayStr = getLocalDateStr();
-  const sessionIdRef = useRef(`sess-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`);
+  const sessionIdRef = useRef(`sess_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`);
+  const deviceLabelRef = useRef(getDeviceLabel());
+  const currentUserRef = useRef<User | null>(currentUser);
+  currentUserRef.current = currentUser;
+  const usersRef = useRef<User[]>(users);
+  usersRef.current = users;
+  const isDriveLoggingInRef = useRef<boolean>(isDriveLoggingIn);
+  isDriveLoggingInRef.current = isDriveLoggingIn;
+  const isPrintingRef = useRef<boolean>(false);
+  const proctorSoundRef = useRef<boolean>(proctorSoundEnabled);
+  proctorSoundRef.current = proctorSoundEnabled;
+  const lastChimedAlertIdRef = useRef<string>('');
 
-  // Real-time online presence heartbeat for logged-in user
+  const lastVisibilityActiveRef = useRef<boolean>(true);
+  const lastSplitRef = useRef<boolean>(false);
+  const lastMultiLoginRef = useRef<boolean>(false);
+  const lastAlertSentAtRef = useRef<Record<string, number>>({});
+  const effectiveTabRef = useRef<string>('dashboard');
+  const lastRecordedTabRef = useRef<string>('');
+
+  const emitPresenceAlert = useCallback(
+    (
+      targetUser: User,
+      type: AdminAlertType,
+      message: string,
+      extra?: {
+        screenInfo?: string;
+        activeSessionCount?: number;
+        fromTab?: string;
+        toTab?: string;
+        force?: boolean;
+        keepalive?: boolean;
+      }
+    ) => {
+      const now = Date.now();
+      const dedupeKey = `${targetUser.id}:${type}`;
+      const lastSent = lastAlertSentAtRef.current[dedupeKey] || 0;
+      const cooldownMs =
+        type === 'pindah_tab' || type === 'buat_tab_baru' || type === 'keluar_aplikasi'
+          ? 800
+          : type === 'keluar_browser' || type === 'kembali_aktif'
+          ? 1200
+          : 10000;
+      if (!extra?.force && now - lastSent < cooldownMs) return;
+      lastAlertSentAtRef.current[dedupeKey] = now;
+
+      const alertObj: AdminPresenceAlert = {
+        id: `alt-${now}-${Math.random().toString(36).slice(2, 7)}`,
+        userId: targetUser.id,
+        username: targetUser.username,
+        userName: targetUser.name,
+        userRole: targetUser.role,
+        assignedClassId: targetUser.assignedClassId,
+        type,
+        message,
+        deviceLabel: deviceLabelRef.current,
+        screenInfo: extra?.screenInfo,
+        fromTab: extra?.fromTab,
+        toTab: extra?.toTab,
+        activeSessionCount: extra?.activeSessionCount,
+        sessionId: sessionIdRef.current,
+        createdAt: new Date(now).toISOString(),
+        isRead: false,
+      };
+
+      setPresenceAlerts((prev) => [alertObj, ...prev].slice(0, 80));
+      FirestoreService.savePresenceAlert(alertObj).catch(console.warn);
+      if (
+        extra?.keepalive ||
+        type === 'keluar_aplikasi' ||
+        type === 'keluar_browser' ||
+        type === 'buat_tab_baru'
+      ) {
+        FirestoreService.savePresenceAlertKeepalive(alertObj);
+      }
+    },
+    []
+  );
+
+  // Real-time online presence, browser visibility/exit, and split-screen monitoring
   useEffect(() => {
     const activeUserId = currentUser?.id;
-    if (!activeUserId) return;
+    if (!activeUserId) {
+      lastVisibilityActiveRef.current = true;
+      lastSplitRef.current = false;
+      lastMultiLoginRef.current = false;
+      lastRecordedTabRef.current = '';
+      return;
+    }
 
-    const sendHeartbeat = (isOnline: boolean) => {
-      FirestoreService.updateUserPresence(activeUserId, {
-        isOnline,
-        lastSeenAt: new Date().toISOString(),
+    const syncMySession = (
+      isActiveNow: boolean,
+      overrideSplit?: boolean,
+      useKeepalive: boolean = false
+    ) => {
+      const userObj = currentUserRef.current;
+      if (!userObj) return;
+      const nowIso = new Date().toISOString();
+      const splitCheck =
+        overrideSplit !== undefined
+          ? { isSplit: overrideSplit, screenInfo: detectSplitScreen().screenInfo }
+          : detectSplitScreen();
+      const activeTabId = effectiveTabRef.current || 'dashboard';
+      const activeTabLabel = getTabDisplayLabel(activeTabId);
+
+      const sessionObj: UserSessionInfo = {
+        sessionId: sessionIdRef.current,
+        deviceLabel: deviceLabelRef.current,
+        isActive: isActiveNow,
+        isSplitScreen: isActiveNow ? splitCheck.isSplit : false,
+        currentTab: activeTabId,
+        currentTabLabel: activeTabLabel,
+        lastSeenAt: nowIso,
+        screenInfo: splitCheck.screenInfo,
+      };
+
+      const existingMap = userObj.activeSessions || {};
+      const nextSessionsMap: Record<string, UserSessionInfo> = {
+        ...existingMap,
+        [sessionIdRef.current]: sessionObj,
+      };
+
+      const tempUser: User = { ...userObj, activeSessions: nextSessionsMap };
+      const summary = getUserPresenceSummary(
+        tempUser,
+        userObj.id,
+        Date.now(),
+        isActiveNow
+      );
+
+      setUsers((prev) =>
+        prev.map((u) =>
+          u.id === userObj.id
+            ? {
+                ...u,
+                isOnline: summary.isOnline,
+                isSplitScreen: summary.isSplitScreen,
+                currentTab: activeTabId,
+                currentTabLabel: activeTabLabel,
+                lastSeenAt: nowIso,
+                activeSessionId: sessionIdRef.current,
+                activeSessions: {
+                  ...(u.activeSessions || {}),
+                  [sessionIdRef.current]: sessionObj,
+                },
+              }
+            : u
+        )
+      );
+
+      FirestoreService.updateUserPresence(userObj.id, {
+        isOnline: summary.isOnline,
+        isSplitScreen: summary.isSplitScreen,
+        currentTab: activeTabId,
+        currentTabLabel: activeTabLabel,
+        lastSeenAt: nowIso,
         activeSessionId: sessionIdRef.current,
+        activeSessions: {
+          [sessionIdRef.current]: sessionObj,
+        },
       }).catch(console.warn);
+
+      if (!isActiveNow || useKeepalive) {
+        FirestoreService.updateUserPresenceKeepalive(userObj.id, {
+          isOnline: summary.isOnline,
+          isSplitScreen: summary.isSplitScreen,
+          currentTab: activeTabId,
+          currentTabLabel: activeTabLabel,
+          lastSeenAt: nowIso,
+          activeSessionId: sessionIdRef.current,
+          sessionId: sessionIdRef.current,
+          sessionInfo: sessionObj,
+        });
+      }
+
+      return splitCheck;
     };
 
-    sendHeartbeat(true);
-    const interval = setInterval(() => sendHeartbeat(true), 45_000);
+    const initialVisible =
+      typeof document === 'undefined' ? true : document.visibilityState === 'visible';
+    const initialSplit = detectSplitScreen();
+    lastVisibilityActiveRef.current = initialVisible;
+    lastSplitRef.current = initialVisible && initialSplit.isSplit;
 
-    const handleVisibility = () => {
-      if (document.visibilityState === 'visible') {
-        sendHeartbeat(true);
+    syncMySession(initialVisible, initialSplit.isSplit);
+    if (initialVisible && initialSplit.isSplit && currentUserRef.current) {
+      emitPresenceAlert(
+        currentUserRef.current,
+        'membagi_layar',
+        `${currentUserRef.current.name} terdeteksi sedang membagi layar (split-screen) pada browser.`,
+        { screenInfo: initialSplit.screenInfo }
+      );
+    }
+
+    const interval = setInterval(() => {
+      if (document.visibilityState === 'visible' && document.hasFocus()) {
+        syncMySession(true);
+      }
+    }, 15_000);
+
+    let blurTimer: ReturnType<typeof setTimeout> | null = null;
+    let wasFullscreen = Boolean(document.fullscreenElement);
+
+    const markLeftBrowserOrTab = (
+      alertType: AdminAlertType,
+      reasonMessage: string,
+      forceSend: boolean = false
+    ) => {
+      const userObj = currentUserRef.current;
+      if (!userObj) return;
+      if (lastVisibilityActiveRef.current || forceSend) {
+        lastVisibilityActiveRef.current = false;
+        syncMySession(false, false, true);
+        emitPresenceAlert(userObj, alertType, reasonMessage, {
+          force: forceSend,
+          keepalive: true,
+        });
       }
     };
-    const handleUnload = () => {
-      sendHeartbeat(false);
+
+    const markReturnedToBrowser = () => {
+      const userObj = currentUserRef.current;
+      if (!userObj) return;
+      if (document.visibilityState !== 'visible') return;
+      const wasInactive = !lastVisibilityActiveRef.current;
+      lastVisibilityActiveRef.current = true;
+      const splitRes = detectSplitScreen();
+      lastSplitRef.current = splitRes.isSplit;
+      syncMySession(true, splitRes.isSplit);
+      if (wasInactive) {
+        emitPresenceAlert(
+          userObj,
+          'kembali_aktif',
+          `${userObj.name} kembali aktif di halaman aplikasi.`,
+          { screenInfo: splitRes.screenInfo }
+        );
+      }
+      if (splitRes.isSplit) {
+        emitPresenceAlert(
+          userObj,
+          'membagi_layar',
+          `${userObj.name} kembali membuka aplikasi dalam mode membagi layar (split-screen).`,
+          { screenInfo: splitRes.screenInfo }
+        );
+      }
+    };
+
+    const handleVisibility = () => {
+      if (blurTimer) {
+        clearTimeout(blurTimer);
+        blurTimer = null;
+      }
+      const userObj = currentUserRef.current;
+      if (!userObj) return;
+      if (document.visibilityState !== 'visible') {
+        markLeftBrowserOrTab(
+          'keluar_browser',
+          `${userObj.name} keluar dari tampilan web aplikasi / berpindah tab browser.`
+        );
+      } else {
+        markReturnedToBrowser();
+      }
+    };
+
+    const handleWindowBlur = () => {
+      if (isDriveLoggingInRef.current || isPrintingRef.current) return;
+      if (blurTimer) clearTimeout(blurTimer);
+      blurTimer = setTimeout(() => {
+        const userObj = currentUserRef.current;
+        if (!userObj || isDriveLoggingInRef.current || isPrintingRef.current) return;
+        if (!document.hasFocus() || document.visibilityState !== 'visible') {
+          markLeftBrowserOrTab(
+            'keluar_browser',
+            `${userObj.name} keluar dari fokus menu web aplikasi (membuka tab lain / klik di luar aplikasi).`
+          );
+        }
+      }, 80);
+    };
+
+    const handleWindowFocus = () => {
+      if (blurTimer) {
+        clearTimeout(blurTimer);
+        blurTimer = null;
+      }
+      if (document.visibilityState === 'visible') {
+        markReturnedToBrowser();
+      }
+    };
+
+    const handleKeyDownProctor = (e: KeyboardEvent) => {
+      const userObj = currentUserRef.current;
+      if (!userObj) return;
+      const key = e.key.toLowerCase();
+      if ((e.ctrlKey || e.metaKey) && (key === 't' || key === 'n')) {
+        markLeftBrowserOrTab(
+          'buat_tab_baru',
+          `${userObj.name} terdeteksi menekan pintasan membuat ${
+            key === 't' ? 'tab baru' : 'jendela baru'
+          } (${e.metaKey ? 'Cmd' : 'Ctrl'}+${key.toUpperCase()}).`,
+          true
+        );
+      } else if ((e.ctrlKey || e.metaKey) && key === 'w') {
+        markLeftBrowserOrTab(
+          'keluar_aplikasi',
+          `${userObj.name} menutup tab aplikasi (${e.metaKey ? 'Cmd' : 'Ctrl'}+W).`,
+          true
+        );
+      } else if (e.altKey && key === 'tab') {
+        markLeftBrowserOrTab(
+          'keluar_browser',
+          `${userObj.name} beralih keluar aplikasi menggunakan Alt+Tab.`,
+          true
+        );
+      }
+    };
+
+    const handleFullscreenChange = () => {
+      const isNowFullscreen = Boolean(document.fullscreenElement);
+      const userObj = currentUserRef.current;
+      if (wasFullscreen && !isNowFullscreen && userObj) {
+        emitPresenceAlert(
+          userObj,
+          'keluar_aplikasi',
+          `${userObj.name} keluar dari mode layar penuh (Fullscreen).`,
+          { keepalive: true }
+        );
+      }
+      wasFullscreen = isNowFullscreen;
+    };
+
+    const handleBeforePrint = () => {
+      isPrintingRef.current = true;
+    };
+    const handleAfterPrint = () => {
+      isPrintingRef.current = false;
+    };
+
+    let resizeTimer: ReturnType<typeof setTimeout> | null = null;
+    const handleResize = () => {
+      if (resizeTimer) clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(() => {
+        const userObj = currentUserRef.current;
+        if (!userObj || document.visibilityState !== 'visible') return;
+        const splitRes = detectSplitScreen();
+        if (splitRes.isSplit !== lastSplitRef.current) {
+          lastSplitRef.current = splitRes.isSplit;
+          syncMySession(true, splitRes.isSplit);
+          if (splitRes.isSplit) {
+            emitPresenceAlert(
+              userObj,
+              'membagi_layar',
+              `${userObj.name} terdeteksi sedang membagi layar (${splitRes.screenInfo}).`,
+              { screenInfo: splitRes.screenInfo }
+            );
+          }
+        }
+      }, 450);
+    };
+
+    const handleUnloadOrFreeze = () => {
+      if (blurTimer) {
+        clearTimeout(blurTimer);
+        blurTimer = null;
+      }
+      const userObj = currentUserRef.current;
+      if (!userObj) return;
+      markLeftBrowserOrTab(
+        'keluar_aplikasi',
+        `${userObj.name} menutup atau keluar dari web aplikasi.`,
+        true
+      );
     };
 
     document.addEventListener('visibilitychange', handleVisibility);
-    window.addEventListener('pagehide', handleUnload);
-    window.addEventListener('beforeunload', handleUnload);
+    document.addEventListener('fullscreenchange', handleFullscreenChange);
+    document.addEventListener('freeze', handleUnloadOrFreeze);
+    window.addEventListener('blur', handleWindowBlur);
+    window.addEventListener('focus', handleWindowFocus);
+    window.addEventListener('keydown', handleKeyDownProctor, true);
+    window.addEventListener('beforeprint', handleBeforePrint);
+    window.addEventListener('afterprint', handleAfterPrint);
+    window.addEventListener('resize', handleResize);
+    window.addEventListener('pagehide', handleUnloadOrFreeze);
+    window.addEventListener('beforeunload', handleUnloadOrFreeze);
 
     return () => {
       clearInterval(interval);
+      if (blurTimer) clearTimeout(blurTimer);
+      if (resizeTimer) clearTimeout(resizeTimer);
       document.removeEventListener('visibilitychange', handleVisibility);
-      window.removeEventListener('pagehide', handleUnload);
-      window.removeEventListener('beforeunload', handleUnload);
+      document.removeEventListener('fullscreenchange', handleFullscreenChange);
+      document.removeEventListener('freeze', handleUnloadOrFreeze);
+      window.removeEventListener('blur', handleWindowBlur);
+      window.removeEventListener('focus', handleWindowFocus);
+      window.removeEventListener('keydown', handleKeyDownProctor, true);
+      window.removeEventListener('beforeprint', handleBeforePrint);
+      window.removeEventListener('afterprint', handleAfterPrint);
+      window.removeEventListener('resize', handleResize);
+      window.removeEventListener('pagehide', handleUnloadOrFreeze);
+      window.removeEventListener('beforeunload', handleUnloadOrFreeze);
     };
-  }, [currentUser?.id]);
+  }, [currentUser?.id, emitPresenceAlert]);
+
+  // Detect dual/multi-place login (2+ active sessions on the same account)
+  useEffect(() => {
+    if (!currentUser?.id) return;
+    const me = users.find((u) => u.id === currentUser.id) || currentUser;
+    const summary = getUserPresenceSummary(me, currentUser.id);
+    if (summary.isMultiLogin && !lastMultiLoginRef.current) {
+      lastMultiLoginRef.current = true;
+      const devicesText = summary.activeSessions
+        .map((s) => s.deviceLabel)
+        .filter(Boolean)
+        .join(' & ');
+      emitPresenceAlert(
+        me,
+        'login_ganda',
+        `${me.name} terdeteksi login aktif di ${summary.activeSessionCount} tempat sekaligus${
+          devicesText ? ` (${devicesText})` : ''
+        }.`,
+        { activeSessionCount: summary.activeSessionCount }
+      );
+    } else if (!summary.isMultiLogin) {
+      lastMultiLoginRef.current = false;
+    }
+  }, [currentUser, users, emitPresenceAlert]);
 
   // Attempt fullscreen on opening / first user interaction when supported by browser
   useEffect(() => {
@@ -263,6 +681,10 @@ export default function App() {
       setAnnouncements(remoteAnnouncements);
     });
 
+    const unsubPresenceAlerts = FirestoreService.subscribePresenceAlerts((remoteAlerts) => {
+      setPresenceAlerts(remoteAlerts);
+    });
+
     const unsubLetterhead = FirestoreService.subscribeLetterhead((remoteLetterhead) => {
       if (remoteLetterhead && remoteLetterhead.schoolName) {
         setLetterhead(remoteLetterhead);
@@ -278,6 +700,7 @@ export default function App() {
       unsubUploads();
       unsubOrganizations();
       unsubAnnouncements();
+      unsubPresenceAlerts();
       unsubLetterhead();
     };
   }, []);
@@ -721,16 +1144,12 @@ export default function App() {
   }, []);
 
   const handleUpdateUser = useCallback(async (id: string, data: Partial<User>) => {
-    let updatedObj: User | undefined;
+    const existing = usersRef.current.find((u) => u.id === id);
+    const updatedObj: User | undefined = existing ? { ...existing, ...data } : undefined;
     setUsers((prev) =>
-      prev.map((u) => {
-        if (u.id === id) {
-          updatedObj = { ...u, ...data };
-          return updatedObj;
-        }
-        return u;
-      })
+      prev.map((u) => (u.id === id ? { ...u, ...data } : u))
     );
+    setCurrentUser((prev) => (prev && prev.id === id ? { ...prev, ...data } : prev));
     if (updatedObj) {
       await FirestoreService.saveUser(updatedObj).catch(console.warn);
     }
@@ -754,19 +1173,65 @@ export default function App() {
   const handleLogout = useCallback(() => {
     if (currentUser?.id) {
       const nowIso = new Date().toISOString();
+      const existingSessions = currentUser.activeSessions || {};
+      const updatedSessions: Record<string, UserSessionInfo> = {
+        ...existingSessions,
+        [sessionIdRef.current]: {
+          sessionId: sessionIdRef.current,
+          deviceLabel: deviceLabelRef.current,
+          isActive: false,
+          isSplitScreen: false,
+          lastSeenAt: nowIso,
+        },
+      };
+      const summary = getUserPresenceSummary(
+        { ...currentUser, activeSessions: updatedSessions },
+        currentUser.id,
+        Date.now(),
+        false
+      );
+
       setUsers((prev) =>
         prev.map((u) =>
-          u.id === currentUser.id ? { ...u, isOnline: false, lastSeenAt: nowIso } : u
+          u.id === currentUser.id
+            ? {
+                ...u,
+                isOnline: summary.isOnline,
+                isSplitScreen: summary.isSplitScreen,
+                lastSeenAt: nowIso,
+                activeSessions: updatedSessions,
+              }
+            : u
         )
       );
       FirestoreService.updateUserPresence(currentUser.id, {
-        isOnline: false,
+        isOnline: summary.isOnline,
+        isSplitScreen: summary.isSplitScreen,
         lastSeenAt: nowIso,
+        activeSessions: {
+          [sessionIdRef.current]: updatedSessions[sessionIdRef.current],
+        },
       }).catch(console.warn);
+      emitPresenceAlert(
+        currentUser,
+        'logout',
+        `${currentUser.name} keluar (Logout) dari sesi portal.`,
+        { force: true }
+      );
     }
     setCurrentUser(null);
     setCurrentTab('dashboard');
-  }, [currentUser?.id]);
+  }, [currentUser, emitPresenceAlert]);
+
+  const handleMarkAlertsRead = useCallback(() => {
+    setPresenceAlerts((prev) => prev.map((a) => ({ ...a, isRead: true })));
+    FirestoreService.markAllPresenceAlertsRead(presenceAlerts).catch(console.warn);
+  }, [presenceAlerts]);
+
+  const handleClearAlerts = useCallback(() => {
+    setPresenceAlerts([]);
+    FirestoreService.clearPresenceAlerts().catch(console.warn);
+  }, []);
 
   const isSuperAdmin = currentUser?.role === 'super_admin';
   const allowedMenus = getUserAllowedMenus(currentUser);
@@ -780,9 +1245,137 @@ export default function App() {
       : Array.from(allowedMenus)[0] || 'dashboard';
   const effectiveTab =
     currentUser && !canAccessTab(currentTab) ? fallbackTab : currentTab;
+  effectiveTabRef.current = effectiveTab;
+
+  // Broadcast active portal tab & log tab transitions in real time
+  useEffect(() => {
+    if (!currentUser?.id) return;
+    const prevTab = lastRecordedTabRef.current;
+    if (prevTab === effectiveTab) return;
+
+    const toLabel = getTabDisplayLabel(effectiveTab);
+    if (prevTab) {
+      const fromLabel = getTabDisplayLabel(prevTab);
+      emitPresenceAlert(
+        currentUser,
+        'pindah_tab',
+        `${currentUser.name} berpindah tab ke "${toLabel}" (dari "${fromLabel}").`,
+        { fromTab: fromLabel, toTab: toLabel, force: true }
+      );
+    }
+    lastRecordedTabRef.current = effectiveTab;
+
+    const nowIso = new Date().toISOString();
+    const splitRes = detectSplitScreen();
+    const isVisible =
+      typeof document === 'undefined' ? true : document.visibilityState === 'visible';
+    const sessionObj: UserSessionInfo = {
+      sessionId: sessionIdRef.current,
+      deviceLabel: deviceLabelRef.current,
+      isActive: isVisible,
+      isSplitScreen: isVisible ? splitRes.isSplit : false,
+      currentTab: effectiveTab,
+      currentTabLabel: toLabel,
+      lastSeenAt: nowIso,
+      screenInfo: splitRes.screenInfo,
+    };
+
+    setUsers((prev) =>
+      prev.map((u) =>
+        u.id === currentUser.id
+          ? {
+              ...u,
+              currentTab: effectiveTab,
+              currentTabLabel: toLabel,
+              activeSessions: {
+                ...(u.activeSessions || {}),
+                [sessionIdRef.current]: sessionObj,
+              },
+            }
+          : u
+      )
+    );
+
+    FirestoreService.updateUserPresence(currentUser.id, {
+      isOnline: isVisible,
+      isSplitScreen: isVisible ? splitRes.isSplit : false,
+      currentTab: effectiveTab,
+      currentTabLabel: toLabel,
+      lastSeenAt: nowIso,
+      activeSessionId: sessionIdRef.current,
+      activeSessions: {
+        [sessionIdRef.current]: sessionObj,
+      },
+    }).catch(console.warn);
+  }, [currentUser?.id, effectiveTab, emitPresenceAlert]);
+
+  const handleToggleProctorSound = useCallback(() => {
+    setProctorSoundEnabled((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage?.setItem('alittihad_proctor_sound', String(next));
+      } catch {
+        // Ignore storage error
+      }
+      return next;
+    });
+  }, []);
 
   const availableClasses = Array.from(new Set(students.map((s) => s.classId))).sort();
   const pendingUsersCount = users.filter((u) => u.approvalStatus === 'pending').length;
+  const unreadAlertsCount = presenceAlerts.filter((a) => !a.isRead).length;
+  const livePopupAlert = isSuperAdmin
+    ? presenceAlerts.find(
+        (a) =>
+          !a.isRead &&
+          !dismissedAlertIds.has(a.id) &&
+          a.sessionId !== sessionIdRef.current
+      ) ||
+      presenceAlerts.find(
+        (a) =>
+          !a.isRead &&
+          !dismissedAlertIds.has(a.id) &&
+          (a.type === 'membagi_layar' ||
+            a.type === 'login_ganda' ||
+            a.type === 'buat_tab_baru' ||
+            a.type === 'keluar_aplikasi' ||
+            a.type === 'keluar_browser')
+      )
+    : undefined;
+
+  // Gentle Web Audio alert tone when a new critical proctoring alert arrives for Super Admin
+  useEffect(() => {
+    if (!isSuperAdmin || !livePopupAlert || !proctorSoundRef.current) return;
+    if (lastChimedAlertIdRef.current === livePopupAlert.id) return;
+    const isCritical =
+      livePopupAlert.type === 'buat_tab_baru' ||
+      livePopupAlert.type === 'keluar_aplikasi' ||
+      livePopupAlert.type === 'keluar_browser' ||
+      livePopupAlert.type === 'membagi_layar' ||
+      livePopupAlert.type === 'login_ganda';
+    if (!isCritical) return;
+    lastChimedAlertIdRef.current = livePopupAlert.id;
+    try {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (!AudioCtx) return;
+      const ctx = new AudioCtx();
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(880, ctx.currentTime);
+      osc.frequency.setValueAtTime(660, ctx.currentTime + 0.12);
+      gain.gain.setValueAtTime(0.06, ctx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.28);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start();
+      osc.stop(ctx.currentTime + 0.3);
+    } catch {
+      // Ignore Web Audio restrictions prior to gesture
+    }
+  }, [isSuperAdmin, livePopupAlert]);
 
   // Enforce Admin-Only Authentication Gate before displaying any system data
   if (!currentUser) {
@@ -798,12 +1391,27 @@ export default function App() {
         onGoogleAdminLogin={handleGoogleAdminLogin}
         onLoginSuccess={(loggedAdmin, driveToken) => {
           const nowIso = new Date().toISOString();
+          const splitCheck = detectSplitScreen();
+          const freshSession: UserSessionInfo = {
+            sessionId: sessionIdRef.current,
+            deviceLabel: deviceLabelRef.current,
+            isActive: true,
+            isSplitScreen: splitCheck.isSplit,
+            lastSeenAt: nowIso,
+            screenInfo: splitCheck.screenInfo,
+          };
+          const mergedSessions: Record<string, UserSessionInfo> = {
+            ...(loggedAdmin.activeSessions || {}),
+            [sessionIdRef.current]: freshSession,
+          };
           const onlineAdmin: User = {
             ...loggedAdmin,
             isOnline: true,
+            isSplitScreen: splitCheck.isSplit || loggedAdmin.isSplitScreen,
             lastLoginAt: nowIso,
             lastSeenAt: nowIso,
             activeSessionId: sessionIdRef.current,
+            activeSessions: mergedSessions,
           };
           setCurrentUser(onlineAdmin);
           setUsers((prev) =>
@@ -819,7 +1427,36 @@ export default function App() {
           if (driveToken) {
             setDriveAccessToken(driveToken);
           }
-          FirestoreService.saveUser(onlineAdmin).catch(console.warn);
+          FirestoreService.updateUserPresence(onlineAdmin.id, {
+            isOnline: true,
+            isSplitScreen: Boolean(onlineAdmin.isSplitScreen),
+            lastLoginAt: nowIso,
+            lastSeenAt: nowIso,
+            activeSessionId: sessionIdRef.current,
+            activeSessions: {
+              [sessionIdRef.current]: freshSession,
+            },
+          }).catch(console.warn);
+
+          const summary = getUserPresenceSummary(onlineAdmin, onlineAdmin.id);
+          if (summary.isMultiLogin) {
+            lastMultiLoginRef.current = true;
+            emitPresenceAlert(
+              onlineAdmin,
+              'login_ganda',
+              `${onlineAdmin.name} login di ${summary.activeSessionCount} tempat sekaligus.`,
+              { activeSessionCount: summary.activeSessionCount, force: true }
+            );
+          }
+          if (splitCheck.isSplit) {
+            lastSplitRef.current = true;
+            emitPresenceAlert(
+              onlineAdmin,
+              'membagi_layar',
+              `${onlineAdmin.name} masuk dalam mode membagi layar (${splitCheck.screenInfo}).`,
+              { screenInfo: splitCheck.screenInfo, force: true }
+            );
+          }
         }}
       />
     );
@@ -840,6 +1477,95 @@ export default function App() {
         canScan={canAccessTab('scanner')}
       />
 
+      {/* Super Admin Real-Time Supervision Popup Banner */}
+      {isSuperAdmin && livePopupAlert && (
+        <div className="fixed bottom-4 right-4 z-50 max-w-md w-[calc(100%-2rem)] bg-white border-2 border-amber-400 rounded-2xl shadow-2xl p-4 space-y-2.5 animate-fade-in">
+          <div className="flex items-start justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <div
+                className={`p-2 rounded-xl text-white shrink-0 ${
+                  livePopupAlert.type === 'membagi_layar'
+                    ? 'bg-amber-500'
+                    : livePopupAlert.type === 'login_ganda' ||
+                      livePopupAlert.type === 'keluar_aplikasi'
+                    ? 'bg-rose-600'
+                    : livePopupAlert.type === 'buat_tab_baru'
+                    ? 'bg-orange-600'
+                    : livePopupAlert.type === 'pindah_tab'
+                    ? 'bg-indigo-600'
+                    : livePopupAlert.type === 'keluar_browser' || livePopupAlert.type === 'logout'
+                    ? 'bg-slate-700'
+                    : 'bg-emerald-600'
+                }`}
+              >
+                {livePopupAlert.type === 'membagi_layar' ? (
+                  <SplitSquareHorizontal className="w-4 h-4" />
+                ) : livePopupAlert.type === 'login_ganda' ? (
+                  <MonitorSmartphone className="w-4 h-4" />
+                ) : livePopupAlert.type === 'buat_tab_baru' ? (
+                  <PlusSquare className="w-4 h-4" />
+                ) : livePopupAlert.type === 'keluar_aplikasi' ? (
+                  <AlertOctagon className="w-4 h-4" />
+                ) : livePopupAlert.type === 'pindah_tab' ? (
+                  <ArrowLeftRight className="w-4 h-4" />
+                ) : livePopupAlert.type === 'keluar_browser' || livePopupAlert.type === 'logout' ? (
+                  <LogOutIcon className="w-4 h-4" />
+                ) : (
+                  <ShieldAlert className="w-4 h-4" />
+                )}
+              </div>
+              <div>
+                <p className="text-[10px] font-extrabold uppercase tracking-wider text-amber-700">
+                  Notifikasi Kontrol Admin
+                  {unreadAlertsCount > 1 ? ` · ${unreadAlertsCount} Baru` : ''}
+                </p>
+                <p className="text-xs font-bold text-slate-900">{livePopupAlert.userName}</p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() =>
+                setDismissedAlertIds((prev) => new Set([...prev, livePopupAlert.id]))
+              }
+              className="p-1 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+              aria-label="Tutup notifikasi"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+          <p className="text-xs text-slate-700 leading-snug">{livePopupAlert.message}</p>
+          <div className="flex items-center justify-between gap-2 pt-1">
+            <span className="text-[10px] text-slate-400 font-mono">
+              {new Date(livePopupAlert.createdAt).toLocaleTimeString('id-ID', {
+                hour: '2-digit',
+                minute: '2-digit',
+                second: '2-digit',
+              })}
+              {livePopupAlert.deviceLabel ? ` · ${livePopupAlert.deviceLabel}` : ''}
+            </span>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={handleMarkAlertsRead}
+                className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-semibold cursor-pointer"
+              >
+                Tandai Dibaca
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setDismissedAlertIds((prev) => new Set([...prev, livePopupAlert.id]));
+                  setCurrentTab('akses');
+                }}
+                className="px-2.5 py-1 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-[11px] font-bold cursor-pointer"
+              >
+                Buka Kontrol Admin
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       <div className="flex flex-1 w-full">
         {/* Left Sidebar */}
         <Sidebar
@@ -852,6 +1578,7 @@ export default function App() {
           onToggleDesktop={() => setIsDesktopSidebarOpen((prev) => !prev)}
           totalAlpaToday={totalAlpaToday}
           pendingUsersCount={pendingUsersCount}
+          unreadAlertsCount={unreadAlertsCount}
           pinnedAnnouncementsCount={announcements.filter((a) => a.isPinned).length}
           isDriveConnected={Boolean(driveAccessToken)}
         />
@@ -1075,6 +1802,11 @@ export default function App() {
               students={students}
               attendanceRecords={attendanceRecords}
               currentUser={currentUser}
+              presenceAlerts={presenceAlerts}
+              proctorSoundEnabled={proctorSoundEnabled}
+              onToggleProctorSound={handleToggleProctorSound}
+              onMarkAlertsRead={handleMarkAlertsRead}
+              onClearAlerts={handleClearAlerts}
               onAddUser={handleAddUser}
               onUpdateUser={handleUpdateUser}
               onDeleteUser={handleDeleteUser}

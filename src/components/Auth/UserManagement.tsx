@@ -1,5 +1,11 @@
 import React, { useState, useMemo, useEffect } from 'react';
-import { AttendanceRecord, Student, User, UserRole } from '../../types';
+import {
+  AdminPresenceAlert,
+  AttendanceRecord,
+  Student,
+  User,
+  UserRole,
+} from '../../types';
 import { hashPassword, sanitizeDocId } from '../../services/crypto';
 import {
   TOGGLEABLE_ADMIN_MENUS,
@@ -7,6 +13,7 @@ import {
   DEFAULT_WALAS_MENUS,
   getUserAllowedMenus,
 } from '../../utils/permissions';
+import { getUserPresenceSummary } from '../../utils/presence';
 import {
   ShieldCheck,
   UserPlus,
@@ -24,21 +31,26 @@ import {
   UserCheck,
   XCircle,
   Clock,
+  Bell,
+  SplitSquareHorizontal,
+  MonitorSmartphone,
+  LogOut,
+  CheckCheck,
+  Activity,
+  Edit3,
+  ArrowLeftRight,
+  PlusSquare,
+  AlertOctagon,
+  Volume2,
+  VolumeX,
 } from 'lucide-react';
-
-const ONLINE_STALE_MS = 150_000;
 
 export function isUserCurrentlyOnline(
   user: User,
   currentUserId: string,
   nowMs: number = Date.now()
 ): boolean {
-  if (user.id === currentUserId) return true;
-  if (user.isOnline !== true) return false;
-  if (!user.lastSeenAt) return true;
-  const parsed = Date.parse(user.lastSeenAt);
-  if (Number.isNaN(parsed)) return true;
-  return nowMs - parsed <= ONLINE_STALE_MS;
+  return getUserPresenceSummary(user, currentUserId, nowMs).isOnline;
 }
 
 interface UserManagementProps {
@@ -46,6 +58,11 @@ interface UserManagementProps {
   students: Student[];
   attendanceRecords: AttendanceRecord[];
   currentUser: User;
+  presenceAlerts?: AdminPresenceAlert[];
+  proctorSoundEnabled?: boolean;
+  onToggleProctorSound?: () => void;
+  onMarkAlertsRead?: () => void;
+  onClearAlerts?: () => void;
   onAddUser: (u: User) => Promise<void> | void;
   onUpdateUser: (id: string, u: Partial<User>) => Promise<void> | void;
   onDeleteUser: (id: string) => Promise<void> | void;
@@ -60,6 +77,11 @@ export function UserManagement({
   students,
   attendanceRecords,
   currentUser,
+  presenceAlerts = [],
+  proctorSoundEnabled = true,
+  onToggleProctorSound,
+  onMarkAlertsRead,
+  onClearAlerts,
   onAddUser,
   onUpdateUser,
   onDeleteUser,
@@ -83,17 +105,23 @@ export function UserManagement({
 
   const [passwordEditUserId, setPasswordEditUserId] = useState<string | null>(null);
   const [updatedPassword, setUpdatedPassword] = useState('');
+  const [isEditingTopProfile, setIsEditingTopProfile] = useState(false);
+  const [profileEditUserId, setProfileEditUserId] = useState<string | null>(null);
+  const [editingProfileName, setEditingProfileName] = useState('');
+  const [editingProfileEmail, setEditingProfileEmail] = useState('');
   const [menuEditUserId, setMenuEditUserId] = useState<string | null>(null);
   const [editingMenus, setEditingMenus] = useState<string[]>(DEFAULT_REGULAR_ADMIN_MENUS);
   const [editingAssignedClassId, setEditingAssignedClassId] = useState<string>('');
   const [pendingMenusMap, setPendingMenusMap] = useState<Record<string, string[]>>({});
   const [pendingClassMap, setPendingClassMap] = useState<Record<string, string>>({});
-  const [userFilterMode, setUserFilterMode] = useState<'all' | 'online'>('all');
+  const [userFilterMode, setUserFilterMode] = useState<'all' | 'online' | 'warning'>('all');
+  const [alertFilterMode, setAlertFilterMode] = useState<'all' | 'tab' | 'browser' | 'warning'>('all');
+  const [confirmClearLog, setConfirmClearLog] = useState(false);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [feedbackMsg, setFeedbackMsg] = useState<string | null>(null);
 
   useEffect(() => {
-    const timer = setInterval(() => setNowMs(Date.now()), 30_000);
+    const timer = setInterval(() => setNowMs(Date.now()), 15_000);
     return () => clearInterval(timer);
   }, []);
 
@@ -107,24 +135,114 @@ export function UserManagement({
     [users]
   );
 
+  const presenceByUserId = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof getUserPresenceSummary>>();
+    registeredUsers.forEach((u) => {
+      map.set(u.id, getUserPresenceSummary(u, currentUser.id, nowMs));
+    });
+    return map;
+  }, [registeredUsers, currentUser.id, nowMs]);
+
   const onlineUsers = useMemo(
-    () =>
-      registeredUsers.filter((u) =>
-        isUserCurrentlyOnline(u, currentUser.id, nowMs)
-      ),
-    [registeredUsers, currentUser.id, nowMs]
+    () => registeredUsers.filter((u) => presenceByUserId.get(u.id)?.isOnline),
+    [registeredUsers, presenceByUserId]
   );
+
+  const inactiveUsersCount = registeredUsers.length - onlineUsers.length;
+  const splitScreenUsers = useMemo(
+    () => registeredUsers.filter((u) => presenceByUserId.get(u.id)?.isSplitScreen),
+    [registeredUsers, presenceByUserId]
+  );
+  const multiLoginUsers = useMemo(
+    () => registeredUsers.filter((u) => presenceByUserId.get(u.id)?.isMultiLogin),
+    [registeredUsers, presenceByUserId]
+  );
+  const warningUsers = useMemo(
+    () =>
+      registeredUsers.filter((u) => {
+        const p = presenceByUserId.get(u.id);
+        return Boolean(p?.isSplitScreen || p?.isMultiLogin);
+      }),
+    [registeredUsers, presenceByUserId]
+  );
+  const unreadAlertsCount = useMemo(
+    () => presenceAlerts.filter((a) => !a.isRead).length,
+    [presenceAlerts]
+  );
+  const filteredAlerts = useMemo(() => {
+    if (alertFilterMode === 'tab') {
+      return presenceAlerts.filter(
+        (a) =>
+          a.type === 'pindah_tab' ||
+          a.type === 'buat_tab_baru' ||
+          a.type === 'keluar_browser' ||
+          a.type === 'keluar_aplikasi'
+      );
+    }
+    if (alertFilterMode === 'browser') {
+      return presenceAlerts.filter(
+        (a) =>
+          a.type === 'keluar_browser' ||
+          a.type === 'keluar_aplikasi' ||
+          a.type === 'buat_tab_baru' ||
+          a.type === 'kembali_aktif' ||
+          a.type === 'logout'
+      );
+    }
+    if (alertFilterMode === 'warning') {
+      return presenceAlerts.filter(
+        (a) =>
+          a.type === 'membagi_layar' ||
+          a.type === 'login_ganda' ||
+          a.type === 'buat_tab_baru' ||
+          a.type === 'keluar_aplikasi'
+      );
+    }
+    return presenceAlerts;
+  }, [presenceAlerts, alertFilterMode]);
+
+  const latestTabEventByUserId = useMemo(() => {
+    const map = new Map<string, AdminPresenceAlert>();
+    presenceAlerts.forEach((a) => {
+      if (
+        (a.type === 'pindah_tab' ||
+          a.type === 'buat_tab_baru' ||
+          a.type === 'keluar_browser' ||
+          a.type === 'keluar_aplikasi') &&
+        !map.has(a.userId)
+      ) {
+        map.set(a.userId, a);
+      }
+    });
+    return map;
+  }, [presenceAlerts]);
+
+  const violationCountByUserId = useMemo(() => {
+    const map = new Map<string, number>();
+    presenceAlerts.forEach((a) => {
+      if (
+        a.type === 'buat_tab_baru' ||
+        a.type === 'keluar_aplikasi' ||
+        a.type === 'keluar_browser' ||
+        a.type === 'membagi_layar' ||
+        a.type === 'login_ganda'
+      ) {
+        map.set(a.userId, (map.get(a.userId) || 0) + 1);
+      }
+    });
+    return map;
+  }, [presenceAlerts]);
 
   const displayedRegisteredUsers = useMemo(() => {
     if (userFilterMode === 'online') return onlineUsers;
-    // Sort online users to the top while keeping list stable
+    if (userFilterMode === 'warning') return warningUsers;
     return [...registeredUsers].sort((a, b) => {
-      const aOnline = isUserCurrentlyOnline(a, currentUser.id, nowMs);
-      const bOnline = isUserCurrentlyOnline(b, currentUser.id, nowMs);
+      const aOnline = presenceByUserId.get(a.id)?.isOnline ?? false;
+      const bOnline = presenceByUserId.get(b.id)?.isOnline ?? false;
       if (aOnline !== bOnline) return aOnline ? -1 : 1;
       return a.name.localeCompare(b.name);
     });
-  }, [registeredUsers, onlineUsers, userFilterMode, currentUser.id, nowMs]);
+  }, [registeredUsers, onlineUsers, warningUsers, userFilterMode, presenceByUserId]);
 
   const classes = useMemo(
     () => Array.from(new Set(students.map((s) => s.classId))).sort(),
@@ -192,6 +310,24 @@ export function UserManagement({
       setPasswordEditUserId(null);
       setUpdatedPassword('');
       showNotice('Kata sandi admin berhasil diperbarui di database bersama.');
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const handleSaveProfile = async (u: User) => {
+    const cleanName = editingProfileName.trim();
+    if (!cleanName) return;
+    setIsSaving(true);
+    try {
+      const cleanEmail = editingProfileEmail.trim();
+      await onUpdateUser(u.id, {
+        name: cleanName,
+        email: cleanEmail || undefined,
+      });
+      setProfileEditUserId(null);
+      setIsEditingTopProfile(false);
+      showNotice(`Nama akun berhasil diubah menjadi "${cleanName}".`);
     } finally {
       setIsSaving(false);
     }
@@ -287,23 +423,92 @@ export function UserManagement({
       <div className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
           <span className="text-xs uppercase font-extrabold tracking-wider text-emerald-700 bg-emerald-50 px-2.5 py-1 rounded-md">
-            Hak Akses Admin & Database Akun
+            Menu Kontrol Admin &amp; Pengawasan Sesi
           </span>
-          <h2 className="text-xl font-bold text-slate-900 mt-1">Manajemen Akun Admin</h2>
+          <h2 className="text-xl font-bold text-slate-900 mt-1">
+            Kontrol Admin &amp; Manajemen Akun
+          </h2>
           <p className="text-slate-500 text-xs mt-0.5">
-            Login portal dikhususkan untuk akun Admin aktif ({adminCount} admin terdaftar ·{' '}
-            <span className="font-bold text-emerald-700">{onlineUsers.length} sedang login</span>). Semua perubahan akun langsung tersinkron bersama.
+            Pantau pengguna aktif di browser ({onlineUsers.length} aktif dari {adminCount} admin) serta notifikasi membagi layar, keluar browser, dan login di 2 tempat.
           </p>
         </div>
 
-        <button
-          onClick={() => setIsAddOpen(!isAddOpen)}
-          className="flex items-center gap-1.5 px-4 py-2 bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-xs rounded-xl shadow-sm transition active:scale-95 cursor-pointer"
-        >
-          <UserPlus className="w-4 h-4" />
-          <span>Tambah Admin / Petugas</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              if (isEditingTopProfile) {
+                setIsEditingTopProfile(false);
+              } else {
+                setProfileEditUserId(null);
+                setIsEditingTopProfile(true);
+                setEditingProfileName(currentUser.name);
+                setEditingProfileEmail(currentUser.email || '');
+              }
+            }}
+            className="flex items-center gap-1.5 px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-200 font-bold text-xs rounded-xl transition cursor-pointer"
+          >
+            <Edit3 className="w-3.5 h-3.5 text-emerald-700" />
+            <span>Ubah Nama Super Admin</span>
+          </button>
+
+          <button
+            onClick={() => setIsAddOpen(!isAddOpen)}
+            className="flex items-center gap-1.5 px-4 py-2 bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-xs rounded-xl shadow-sm transition active:scale-95 cursor-pointer"
+          >
+            <UserPlus className="w-4 h-4" />
+            <span>Tambah Admin / Petugas</span>
+          </button>
+        </div>
       </div>
+
+      {isEditingTopProfile && (
+        <div className="bg-emerald-50/70 p-4 rounded-2xl border border-emerald-200 shadow-2xs space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <h3 className="text-xs font-extrabold text-emerald-950 uppercase tracking-wider">
+                Ubah Nama Super Admin ({currentUser.name})
+              </h3>
+              <p className="text-[11px] text-emerald-800">
+                Perubahan nama langsung tampil di navbar, catatan pengumuman, dan sinkron ke database.
+              </p>
+            </div>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            <input
+              type="text"
+              value={editingProfileName}
+              onChange={(e) => setEditingProfileName(e.target.value)}
+              placeholder="Nama Lengkap Super Admin..."
+              className="px-3 py-2 bg-white border border-emerald-200 rounded-xl text-xs font-semibold text-slate-900 focus:ring-2 focus:ring-emerald-500"
+            />
+            <input
+              type="email"
+              value={editingProfileEmail}
+              onChange={(e) => setEditingProfileEmail(e.target.value)}
+              placeholder="Email (opsional)..."
+              className="px-3 py-2 bg-white border border-emerald-200 rounded-xl text-xs text-slate-800 focus:ring-2 focus:ring-emerald-500"
+            />
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={isSaving || !editingProfileName.trim()}
+                onClick={() => handleSaveProfile(currentUser)}
+                className="flex-1 py-2 px-3 bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white font-bold text-xs rounded-xl cursor-pointer"
+              >
+                {isSaving ? 'Menyimpan...' : 'Simpan Nama'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsEditingTopProfile(false)}
+                className="py-2 px-3 bg-white border border-slate-200 text-slate-600 text-xs font-semibold rounded-xl cursor-pointer"
+              >
+                Batal
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {feedbackMsg && (
         <div className="p-3.5 bg-emerald-50 border border-emerald-200 rounded-xl text-emerald-800 text-xs font-semibold flex items-center gap-2">
@@ -705,35 +910,338 @@ export function UserManagement({
         </div>
       </div>
 
-      {/* Live Currently Logged-In Panel (Super Admin Visibility) */}
-      <div className="bg-emerald-50/70 p-4 rounded-2xl border border-emerald-200 shadow-2xs space-y-2.5">
+      {/* Kontrol Admin: Live KPI & Real-Time Supervision Panel */}
+      <div className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-sm space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse" />
-            <h3 className="text-xs font-extrabold text-emerald-950 uppercase tracking-wider">
-              Sedang Login Sekarang ({onlineUsers.length} Akun)
-            </h3>
+            <div className="p-2 rounded-xl bg-emerald-700 text-white">
+              <Activity className="w-4 h-4" />
+            </div>
+            <div>
+              <h3 className="text-sm font-extrabold text-slate-900">
+                Panel Kontrol &amp; Sensor Pengawasan Sesi (Mode Ujian)
+              </h3>
+              <p className="text-[11px] text-slate-500">
+                Sensor aktif mendeteksi instan apabila ada akun keluar dari menu aplikasi, menutup aplikasi, membuat tab baru, membagi layar, atau login di 2 tempat.
+              </p>
+            </div>
           </div>
-          <span className="text-[11px] text-emerald-800 font-medium">
-            Tanda titik hijau menandakan akun sedang aktif membuka portal
-          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            {onToggleProctorSound && (
+              <button
+                type="button"
+                onClick={onToggleProctorSound}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-bold cursor-pointer transition ${
+                  proctorSoundEnabled
+                    ? 'bg-amber-50 text-amber-800 border-amber-300'
+                    : 'bg-slate-100 text-slate-600 border-slate-200'
+                }`}
+              >
+                {proctorSoundEnabled ? (
+                  <Volume2 className="w-3.5 h-3.5 text-amber-600" />
+                ) : (
+                  <VolumeX className="w-3.5 h-3.5 text-slate-400" />
+                )}
+                <span>{proctorSoundEnabled ? 'Suara Sensor Aktif' : 'Suara Senyap'}</span>
+              </button>
+            )}
+            <span className="text-[11px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-lg">
+              Sensor Ketat Real-Time
+            </span>
+          </div>
         </div>
 
-        <div className="flex flex-wrap gap-2">
-          {onlineUsers.map((ou) => (
-            <div
-              key={`online-${ou.id}`}
-              className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-white border border-emerald-300 shadow-2xs text-xs"
-            >
-              <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 shrink-0" />
-              <span className="font-bold text-emerald-900">{ou.name}</span>
-              <span className="text-[10px] font-semibold uppercase px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800">
-                {ou.role === 'walas'
-                  ? `Walas${ou.assignedClassId ? ` ${ou.assignedClassId}` : ''}`
-                  : ou.role.replace('_', ' ')}
-              </span>
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+          <div className="p-3.5 rounded-xl bg-emerald-50/70 border border-emerald-200">
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] font-bold text-emerald-800">Aktif di Browser</span>
+              <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse" />
             </div>
-          ))}
+            <p className="text-2xl font-extrabold text-emerald-950 mt-1">{onlineUsers.length}</p>
+            <p className="text-[10px] text-emerald-700 mt-0.5">Tanda hijau aktif di nama</p>
+          </div>
+
+          <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200">
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] font-bold text-slate-700">Tidak Aktif / Keluar</span>
+              <span className="w-2.5 h-2.5 rounded-full bg-slate-400" />
+            </div>
+            <p className="text-2xl font-extrabold text-slate-900 mt-1">{inactiveUsersCount}</p>
+            <p className="text-[10px] text-slate-500 mt-0.5">Keluar tab / tutup browser</p>
+          </div>
+
+          <div className="p-3.5 rounded-xl bg-amber-50/80 border border-amber-200">
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] font-bold text-amber-900">Sedang Membagi Layar</span>
+              <SplitSquareHorizontal className="w-4 h-4 text-amber-600" />
+            </div>
+            <p className="text-2xl font-extrabold text-amber-950 mt-1">
+              {splitScreenUsers.length}
+            </p>
+            <p className="text-[10px] text-amber-700 mt-0.5">Split-screen terdeteksi</p>
+          </div>
+
+          <div className="p-3.5 rounded-xl bg-rose-50/80 border border-rose-200">
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] font-bold text-rose-900">Login di 2 Tempat</span>
+              <MonitorSmartphone className="w-4 h-4 text-rose-600" />
+            </div>
+            <p className="text-2xl font-extrabold text-rose-950 mt-1">
+              {multiLoginUsers.length}
+            </p>
+            <p className="text-[10px] text-rose-700 mt-0.5">Sesi aktif &ge; 2 perangkat/tab</p>
+          </div>
+        </div>
+
+        {/* Currently Active Users Pills */}
+        <div className="bg-emerald-50/60 p-3.5 rounded-xl border border-emerald-200 space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse" />
+              <h4 className="text-xs font-extrabold text-emerald-950 uppercase tracking-wider">
+                Aktif di Browser Sekarang ({onlineUsers.length} Akun)
+              </h4>
+            </div>
+            <span className="text-[11px] text-emerald-800 font-medium">
+              Tanda hijau berarti pengguna sedang berada di dalam portal
+            </span>
+          </div>
+
+          {onlineUsers.length === 0 ? (
+            <p className="text-xs text-slate-500 italic">Belum ada akun lain yang aktif di browser.</p>
+          ) : (
+            <div className="flex flex-wrap gap-2">
+              {onlineUsers.map((ou) => {
+                const summary = presenceByUserId.get(ou.id);
+                return (
+                  <div
+                    key={`online-${ou.id}`}
+                    className="inline-flex flex-wrap items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white border border-emerald-300 shadow-2xs text-xs"
+                  >
+                    <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 shrink-0" />
+                    <span className="font-bold text-emerald-900">{ou.name}</span>
+                    <span className="text-[10px] font-semibold uppercase px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800">
+                      {ou.role === 'walas'
+                        ? `Walas${ou.assignedClassId ? ` ${ou.assignedClassId}` : ''}`
+                        : ou.role.replace('_', ' ')}
+                    </span>
+                    {summary?.currentTabLabel && (
+                      <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-800 border border-indigo-200">
+                        Tab: {summary.currentTabLabel}
+                      </span>
+                    )}
+                    {summary?.isSplitScreen && (
+                      <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300">
+                        Membagi Layar
+                      </span>
+                    )}
+                    {summary?.isMultiLogin && (
+                      <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-rose-100 text-rose-800 border border-rose-300">
+                        {summary.activeSessionCount} Tempat
+                      </span>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        {/* Real-Time Super Admin Alerts Feed */}
+        <div className="rounded-xl border border-slate-200 bg-slate-50/60 overflow-hidden">
+          <div className="px-4 py-3 bg-white border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <Bell className="w-4 h-4 text-amber-600" />
+              <h4 className="text-xs font-extrabold text-slate-900 uppercase tracking-wider">
+                Log Pengawasan Sesi &amp; Pindah Tab ({filteredAlerts.length})
+              </h4>
+              {unreadAlertsCount > 0 && (
+                <span className="px-2 py-0.5 rounded-full bg-rose-600 text-white text-[10px] font-bold">
+                  {unreadAlertsCount} Baru
+                </span>
+              )}
+              <div className="inline-flex flex-wrap bg-slate-100 p-0.5 rounded-lg text-[10px] font-bold gap-0.5">
+                <button
+                  type="button"
+                  onClick={() => setAlertFilterMode('all')}
+                  className={`px-2 py-0.5 rounded-md cursor-pointer ${
+                    alertFilterMode === 'all' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-500'
+                  }`}
+                >
+                  Semua
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAlertFilterMode('tab')}
+                  className={`px-2 py-0.5 rounded-md cursor-pointer ${
+                    alertFilterMode === 'tab' ? 'bg-indigo-600 text-white' : 'text-indigo-700'
+                  }`}
+                >
+                  Pindah Tab
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAlertFilterMode('browser')}
+                  className={`px-2 py-0.5 rounded-md cursor-pointer ${
+                    alertFilterMode === 'browser' ? 'bg-slate-700 text-white' : 'text-slate-600'
+                  }`}
+                >
+                  Keluar/Masuk
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAlertFilterMode('warning')}
+                  className={`px-2 py-0.5 rounded-md cursor-pointer ${
+                    alertFilterMode === 'warning' ? 'bg-amber-600 text-white' : 'text-amber-700'
+                  }`}
+                >
+                  Split/2 Tempat
+                </button>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {onMarkAlertsRead && unreadAlertsCount > 0 && (
+                <button
+                  type="button"
+                  onClick={onMarkAlertsRead}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-[11px] font-bold cursor-pointer"
+                >
+                  <CheckCheck className="w-3.5 h-3.5" />
+                  <span>Tandai Dibaca</span>
+                </button>
+              )}
+              {onClearAlerts && presenceAlerts.length > 0 && (
+                confirmClearLog ? (
+                  <div className="inline-flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClearAlerts();
+                        setConfirmClearLog(false);
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold cursor-pointer"
+                    >
+                      Ya, Bersihkan
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmClearLog(false)}
+                      className="px-2 py-1 rounded-lg bg-slate-100 text-slate-600 text-[11px] font-semibold cursor-pointer"
+                    >
+                      Batal
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmClearLog(true)}
+                    className="px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[11px] font-semibold cursor-pointer"
+                  >
+                    Bersihkan Log
+                  </button>
+                )
+              )}
+            </div>
+          </div>
+
+          {filteredAlerts.length === 0 ? (
+            <div className="p-6 text-center text-xs text-slate-500">
+              Belum ada catatan aktivitas (pindah tab, membagi layar, keluar browser, atau login di 2 tempat).
+            </div>
+          ) : (
+            <div className="divide-y divide-slate-200/70 max-h-72 overflow-y-auto">
+              {filteredAlerts.slice(0, 40).map((alert) => {
+                const badgeConfig =
+                  alert.type === 'membagi_layar'
+                    ? {
+                        label: 'Membagi Layar',
+                        cls: 'bg-amber-100 text-amber-800 border-amber-300',
+                        icon: <SplitSquareHorizontal className="w-3.5 h-3.5 text-amber-600" />,
+                      }
+                    : alert.type === 'login_ganda'
+                    ? {
+                        label: `Login ${alert.activeSessionCount || 2} Tempat`,
+                        cls: 'bg-rose-100 text-rose-800 border-rose-300',
+                        icon: <MonitorSmartphone className="w-3.5 h-3.5 text-rose-600" />,
+                      }
+                    : alert.type === 'buat_tab_baru'
+                    ? {
+                        label: 'Buat Tab Baru',
+                        cls: 'bg-orange-100 text-orange-800 border-orange-300',
+                        icon: <PlusSquare className="w-3.5 h-3.5 text-orange-600" />,
+                      }
+                    : alert.type === 'keluar_aplikasi'
+                    ? {
+                        label: 'Keluar / Tutup Aplikasi',
+                        cls: 'bg-rose-100 text-rose-800 border-rose-300',
+                        icon: <AlertOctagon className="w-3.5 h-3.5 text-rose-600" />,
+                      }
+                    : alert.type === 'pindah_tab'
+                    ? {
+                        label: 'Pindah Menu Portal',
+                        cls: 'bg-indigo-100 text-indigo-800 border-indigo-300',
+                        icon: <ArrowLeftRight className="w-3.5 h-3.5 text-indigo-600" />,
+                      }
+                    : alert.type === 'keluar_browser' || alert.type === 'logout'
+                    ? {
+                        label: alert.type === 'logout' ? 'Logout' : 'Keluar Menu / Pindah Tab',
+                        cls: 'bg-slate-200 text-slate-800 border-slate-300',
+                        icon: <LogOut className="w-3.5 h-3.5 text-slate-600" />,
+                      }
+                    : {
+                        label: 'Kembali Aktif',
+                        cls: 'bg-emerald-100 text-emerald-800 border-emerald-300',
+                        icon: <CheckCircle className="w-3.5 h-3.5 text-emerald-600" />,
+                      };
+
+                return (
+                  <div
+                    key={alert.id}
+                    className={`px-4 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs ${
+                      !alert.isRead ? 'bg-amber-50/70' : 'bg-white'
+                    }`}
+                  >
+                    <div className="flex items-start gap-2.5 min-w-0">
+                      <div className="mt-0.5 shrink-0">{badgeConfig.icon}</div>
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-bold text-slate-900">{alert.userName}</span>
+                          <span
+                            className={`text-[10px] font-bold px-2 py-0.5 rounded-md border ${badgeConfig.cls}`}
+                          >
+                            {badgeConfig.label}
+                          </span>
+                          {alert.fromTab && alert.toTab && (
+                            <span className="text-[10px] font-mono text-indigo-700 bg-indigo-50 px-1.5 py-0.5 rounded">
+                              {alert.fromTab} &rarr; {alert.toTab}
+                            </span>
+                          )}
+                          {!alert.isRead && (
+                            <span className="text-[10px] font-bold text-rose-600 uppercase">
+                              Baru
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-[11px] text-slate-600 mt-0.5">{alert.message}</p>
+                      </div>
+                    </div>
+                    <div className="text-[10px] text-slate-400 font-mono shrink-0 sm:text-right">
+                      <div>
+                        {new Date(alert.createdAt).toLocaleString('id-ID', {
+                          day: 'numeric',
+                          month: 'short',
+                          hour: '2-digit',
+                          minute: '2-digit',
+                          second: '2-digit',
+                        })}
+                      </div>
+                      {alert.deviceLabel && <div>{alert.deviceLabel}</div>}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       </div>
 
@@ -744,7 +1252,7 @@ export function UserManagement({
             <h3 className="font-bold text-slate-800 text-sm">
               Daftar Akun Terdaftar di Database ({registeredUsers.length})
             </h3>
-            <div className="inline-flex bg-slate-100 p-0.5 rounded-lg text-[11px] font-bold">
+            <div className="inline-flex flex-wrap bg-slate-100 p-0.5 rounded-lg text-[11px] font-bold gap-0.5">
               <button
                 type="button"
                 onClick={() => setUserFilterMode('all')}
@@ -766,7 +1274,18 @@ export function UserManagement({
                 }`}
               >
                 <span className="w-2 h-2 rounded-full bg-emerald-400" />
-                <span>Sedang Login ({onlineUsers.length})</span>
+                <span>Aktif ({onlineUsers.length})</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setUserFilterMode('warning')}
+                className={`px-2.5 py-1 rounded-md transition cursor-pointer inline-flex items-center gap-1.5 ${
+                  userFilterMode === 'warning'
+                    ? 'bg-amber-600 text-white shadow-2xs'
+                    : 'text-amber-700'
+                }`}
+              >
+                <span>Peringatan ({warningUsers.length})</span>
               </button>
             </div>
           </div>
@@ -779,7 +1298,8 @@ export function UserManagement({
         <div className="divide-y divide-slate-100">
           {displayedRegisteredUsers.map((u) => {
             const isSelf = u.id === currentUser.id;
-            const isOnline = isUserCurrentlyOnline(u, currentUser.id, nowMs);
+            const summary = presenceByUserId.get(u.id) || getUserPresenceSummary(u, currentUser.id, nowMs);
+            const isOnline = summary.isOnline;
             const isRejected = u.approvalStatus === 'rejected';
             const hasAdminAccess = !isRejected && (u.role === 'super_admin' || u.isAdmin === true);
             const userMenuSet = getUserAllowedMenus(u);
@@ -791,7 +1311,11 @@ export function UserManagement({
               <div
                 key={u.id}
                 className={`p-4 space-y-3 transition ${
-                  isOnline ? 'bg-emerald-50/25 hover:bg-emerald-50/45' : 'hover:bg-slate-50'
+                  summary.isMultiLogin || summary.isSplitScreen
+                    ? 'bg-amber-50/35 hover:bg-amber-50/60'
+                    : isOnline
+                    ? 'bg-emerald-50/25 hover:bg-emerald-50/45'
+                    : 'hover:bg-slate-50'
                 }`}
               >
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -801,41 +1325,71 @@ export function UserManagement({
                         className={`w-10 h-10 rounded-xl flex items-center justify-center font-bold text-sm ${
                           isOnline
                             ? 'bg-emerald-600 text-white ring-2 ring-emerald-200'
-                            : 'bg-emerald-100 text-emerald-800'
+                            : 'bg-slate-200 text-slate-600'
                         }`}
                       >
                         {u.name.charAt(0)}
                       </div>
-                      {isOnline && (
-                        <span
-                          title="Sedang Login"
-                          className="absolute -bottom-0.5 -right-0.5 w-3.5 h-3.5 rounded-full bg-emerald-500 border-2 border-white shadow-xs"
-                        />
-                      )}
+                      <span
+                        title={isOnline ? 'Aktif di Browser' : 'Tidak Aktif (Keluar Browser)'}
+                        className={`absolute -bottom-0.5 -right-0.5 w-3.5 h-3.5 rounded-full border-2 border-white shadow-xs ${
+                          isOnline ? 'bg-emerald-500' : 'bg-slate-400'
+                        }`}
+                      />
                     </div>
                     <div>
                       <div className="flex flex-wrap items-center gap-2">
                         <h4
                           className={`font-bold text-sm inline-flex items-center gap-1.5 ${
-                            isOnline ? 'text-emerald-900' : 'text-slate-900'
+                            isOnline ? 'text-emerald-900' : 'text-slate-700'
                           }`}
                         >
-                          {isOnline && (
-                            <span
-                              title="Sedang Login"
-                              className="inline-block w-2.5 h-2.5 rounded-full bg-emerald-500 ring-2 ring-emerald-200 shrink-0"
-                            />
-                          )}
+                          <span
+                            title={isOnline ? 'Aktif di Browser' : 'Tidak Aktif'}
+                            className={`inline-block w-2.5 h-2.5 rounded-full shrink-0 ${
+                              isOnline
+                                ? 'bg-emerald-500 ring-2 ring-emerald-200'
+                                : 'bg-slate-300'
+                            }`}
+                          />
                           <span>{u.name}</span>
                         </h4>
-                        {isOnline && (
-                          <span className="inline-flex items-center gap-1 text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-300 px-2 py-0.5 rounded-full">
+                        {isOnline ? (
+                          <span className="inline-flex items-center gap-1 text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-300 px-2 py-0.5 rounded-md">
                             <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
-                            <span>{isSelf ? 'Sedang Login (Anda)' : 'Sedang Login'}</span>
+                            <span>{isSelf ? 'Aktif di Browser (Anda)' : 'Aktif di Browser'}</span>
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 text-[10px] font-semibold bg-slate-100 text-slate-600 border border-slate-200 px-2 py-0.5 rounded-md">
+                            <span>Tidak Aktif (Keluar Browser)</span>
+                          </span>
+                        )}
+                        {isOnline && summary.currentTabLabel && (
+                          <span className="inline-flex items-center gap-1 text-[10px] font-bold bg-indigo-50 text-indigo-800 border border-indigo-200 px-2 py-0.5 rounded-md">
+                            <ArrowLeftRight className="w-3 h-3" />
+                            <span>Tab: {summary.currentTabLabel}</span>
+                          </span>
+                        )}
+                        {summary.isSplitScreen && (
+                          <span className="inline-flex items-center gap-1 text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-300 px-2 py-0.5 rounded-md">
+                            <SplitSquareHorizontal className="w-3 h-3" />
+                            <span>Membagi Layar</span>
+                          </span>
+                        )}
+                        {summary.isMultiLogin && (
+                          <span className="inline-flex items-center gap-1 text-[10px] font-bold bg-rose-100 text-rose-800 border border-rose-300 px-2 py-0.5 rounded-md">
+                            <MonitorSmartphone className="w-3 h-3" />
+                            <span>Login di {summary.activeSessionCount} Tempat</span>
+                          </span>
+                        )}
+                        {(violationCountByUserId.get(u.id) || 0) > 0 && (
+                          <span className="inline-flex items-center gap-1 text-[10px] font-bold bg-orange-100 text-orange-800 border border-orange-300 px-2 py-0.5 rounded-md">
+                            <AlertOctagon className="w-3 h-3" />
+                            <span>{violationCountByUserId.get(u.id)}x Keluar / Tab</span>
                           </span>
                         )}
                         <span
-                          className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                          className={`text-[10px] font-bold px-2 py-0.5 rounded-md ${
                             isRejected
                               ? 'bg-rose-50 text-rose-700 border border-rose-200'
                               : hasAdminAccess
@@ -860,6 +1414,50 @@ export function UserManagement({
                             minute: '2-digit',
                           })}`}
                       </p>
+                      {summary.activeSessions.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5 mt-1">
+                          {summary.activeSessions.map((sess) => (
+                            <span
+                              key={sess.sessionId}
+                              className="inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-200 font-mono"
+                            >
+                              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                              <span>{sess.deviceLabel}</span>
+                              {sess.currentTabLabel && (
+                                <span className="text-indigo-700 font-semibold">
+                                  · {sess.currentTabLabel}
+                                </span>
+                              )}
+                              {sess.isSplitScreen && (
+                                <span className="text-amber-700 font-bold">· Split</span>
+                              )}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                      {(() => {
+                        const lastTabEvt = latestTabEventByUserId.get(u.id);
+                        if (!lastTabEvt) return null;
+                        return (
+                          <p className="text-[11px] text-indigo-700 mt-1 font-medium flex flex-wrap items-center gap-1">
+                            <ArrowLeftRight className="w-3 h-3 shrink-0" />
+                            <span>
+                              {lastTabEvt.type === 'pindah_tab' && lastTabEvt.fromTab && lastTabEvt.toTab
+                                ? `Pindah tab: ${lastTabEvt.fromTab} → ${lastTabEvt.toTab}`
+                                : lastTabEvt.message}
+                            </span>
+                            <span className="text-[10px] text-slate-400 font-mono">
+                              (
+                              {new Date(lastTabEvt.createdAt).toLocaleTimeString('id-ID', {
+                                hour: '2-digit',
+                                minute: '2-digit',
+                                second: '2-digit',
+                              })}
+                              )
+                            </span>
+                          </p>
+                        );
+                      })()}
                       {u.role !== 'super_admin' && (
                         <p className="text-[11px] text-emerald-800 mt-1">
                           <span className="font-bold">Menu Aktif ({activeMenuLabels.length}):</span>{' '}
@@ -928,6 +1526,28 @@ export function UserManagement({
                         </button>
                       </>
                     )}
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsEditingTopProfile(false);
+                        if (profileEditUserId === u.id) {
+                          setProfileEditUserId(null);
+                        } else {
+                          setProfileEditUserId(u.id);
+                          setEditingProfileName(u.name);
+                          setEditingProfileEmail(u.email || '');
+                        }
+                      }}
+                      className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition flex items-center gap-1 cursor-pointer ${
+                        profileEditUserId === u.id
+                          ? 'bg-emerald-700 text-white'
+                          : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
+                      }`}
+                    >
+                      <Edit3 className="w-3.5 h-3.5" />
+                      <span>Ubah Nama</span>
+                    </button>
 
                     <button
                       type="button"
@@ -1066,6 +1686,40 @@ export function UserManagement({
                         {isSaving ? 'Menyimpan...' : 'Simpan Hak Akses Menu'}
                       </button>
                     </div>
+                  </div>
+                )}
+
+                {profileEditUserId === u.id && (
+                  <div className="pl-13 flex flex-wrap items-center gap-2 pt-1">
+                    <input
+                      type="text"
+                      value={editingProfileName}
+                      onChange={(e) => setEditingProfileName(e.target.value)}
+                      placeholder="Nama Lengkap..."
+                      className="px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-semibold focus:ring-2 focus:ring-emerald-500 min-w-[200px]"
+                    />
+                    <input
+                      type="email"
+                      value={editingProfileEmail}
+                      onChange={(e) => setEditingProfileEmail(e.target.value)}
+                      placeholder="Email (opsional)..."
+                      className="px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs focus:ring-2 focus:ring-emerald-500 min-w-[180px]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => handleSaveProfile(u)}
+                      disabled={isSaving || !editingProfileName.trim()}
+                      className="px-3 py-1.5 bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white text-xs font-bold rounded-lg transition cursor-pointer"
+                    >
+                      Simpan Nama
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setProfileEditUserId(null)}
+                      className="px-2.5 py-1.5 text-xs text-slate-500 hover:text-slate-700 cursor-pointer"
+                    >
+                      Batal
+                    </button>
                   </div>
                 )}
 

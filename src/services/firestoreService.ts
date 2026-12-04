@@ -11,15 +11,18 @@ import {
   where,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import firebaseConfig from '../../firebase-applet-config.json';
 import {
   Student,
   AttendanceRecord,
   AttendanceCategory,
   LetterheadConfig,
   User,
+  UserSessionInfo,
   SharedUploadBatch,
   StudentOrganization,
   SharedAnnouncement,
+  AdminPresenceAlert,
 } from '../types';
 import {
   STUDENTS_XII_1,
@@ -39,6 +42,7 @@ const USER_DOC_PREFIX = 'usr-';
 const UPLOAD_DOC_PREFIX = 'upl-';
 const ORG_DOC_PREFIX = 'org-';
 const ANN_DOC_PREFIX = 'ann-';
+const ALERT_DOC_PREFIX = 'alt-';
 
 function toUserDocId(userId: string): string {
   return userId.startsWith(USER_DOC_PREFIX) ? userId : `${USER_DOC_PREFIX}${userId}`;
@@ -54,6 +58,10 @@ function toOrgDocId(orgId: string): string {
 
 function toAnnouncementDocId(annId: string): string {
   return annId.startsWith(ANN_DOC_PREFIX) ? annId : `${ANN_DOC_PREFIX}${annId}`;
+}
+
+function toAlertDocId(alertId: string): string {
+  return alertId.startsWith(ALERT_DOC_PREFIX) ? alertId : `${ALERT_DOC_PREFIX}${alertId}`;
 }
 
 function stripUndefined<T>(obj: T): T {
@@ -86,6 +94,70 @@ async function commitBatchedWrites(
     }
     await batch.commit();
   }
+}
+
+const FIRESTORE_DB_ID =
+  (firebaseConfig as { firestoreDatabaseId?: string }).firestoreDatabaseId ||
+  'ai-studio-aplikasipresensi-f9fc9fe7-5669-4e48-9f16-09de6ff4e51e';
+
+type FirestoreRestValue =
+  | { stringValue: string }
+  | { booleanValue: boolean }
+  | { integerValue: string }
+  | { doubleValue: number }
+  | { nullValue: null }
+  | { arrayValue: { values: FirestoreRestValue[] } }
+  | { mapValue: { fields: Record<string, FirestoreRestValue> } };
+
+function toFirestoreValue(val: unknown): FirestoreRestValue {
+  if (val === null || val === undefined) return { nullValue: null };
+  if (typeof val === 'boolean') return { booleanValue: val };
+  if (typeof val === 'number') {
+    return Number.isInteger(val) ? { integerValue: String(val) } : { doubleValue: val };
+  }
+  if (typeof val === 'string') return { stringValue: val };
+  if (Array.isArray(val)) {
+    return {
+      arrayValue: {
+        values: val.filter((v) => v !== undefined).map((v) => toFirestoreValue(v)),
+      },
+    };
+  }
+  if (typeof val === 'object') {
+    return {
+      mapValue: {
+        fields: toFirestoreFields(val as Record<string, unknown>),
+      },
+    };
+  }
+  return { stringValue: String(val) };
+}
+
+export function toFirestoreFields(
+  obj: Record<string, unknown>
+): Record<string, FirestoreRestValue> {
+  const fields: Record<string, FirestoreRestValue> = {};
+  for (const [k, v] of Object.entries(obj)) {
+    if (v !== undefined) {
+      fields[k] = toFirestoreValue(v);
+    }
+  }
+  return fields;
+}
+
+function buildSettingsRestUrl(docId: string, fieldMasks?: string[]): string {
+  const projectId = firebaseConfig.projectId;
+  const apiKey = firebaseConfig.apiKey;
+  const base = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+    projectId
+  )}/databases/${encodeURIComponent(
+    FIRESTORE_DB_ID
+  )}/documents/settings/${encodeURIComponent(docId)}?key=${encodeURIComponent(apiKey)}`;
+  if (!fieldMasks || fieldMasks.length === 0) return base;
+  const maskQuery = fieldMasks
+    .map((m) => `updateMask.fieldPaths=${encodeURIComponent(m)}`)
+    .join('&');
+  return `${base}&${maskQuery}`;
 }
 
 export const FirestoreService = {
@@ -341,6 +413,32 @@ export const FirestoreService = {
   },
 
   /**
+   * Real-time listener for admin supervision alerts (stored in settings/alt-*)
+   */
+  subscribePresenceAlerts(callback: (alerts: AdminPresenceAlert[]) => void): () => void {
+    const colRef = collection(db, COLLECTIONS.SETTINGS);
+    return onSnapshot(
+      colRef,
+      (snapshot) => {
+        const alerts: AdminPresenceAlert[] = [];
+        snapshot.forEach((d) => {
+          if (d.id.startsWith(ALERT_DOC_PREFIX)) {
+            const raw = d.data() as AdminPresenceAlert & { _kind?: string };
+            const { _kind, ...alertObj } = raw;
+            void _kind;
+            alerts.push(alertObj);
+          }
+        });
+        alerts.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+        callback(alerts.slice(0, 80));
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.LIST, COLLECTIONS.SETTINGS);
+      }
+    );
+  },
+
+  /**
    * Real-time listener for Letterhead
    */
   subscribeLetterhead(callback: (letterhead: LetterheadConfig) => void): () => void {
@@ -567,6 +665,10 @@ export const FirestoreService = {
       lastSeenAt: string;
       lastLoginAt?: string;
       activeSessionId?: string;
+      isSplitScreen?: boolean;
+      currentTab?: string;
+      currentTabLabel?: string;
+      activeSessions?: Record<string, UserSessionInfo>;
     }
   ): Promise<void> {
     const docId = toUserDocId(userId);
@@ -578,6 +680,138 @@ export const FirestoreService = {
       );
     } catch (error) {
       handleFirestoreError(error, OperationType.WRITE, `${COLLECTIONS.SETTINGS}/${docId}`);
+    }
+  },
+
+  /**
+   * Keepalive REST update for user presence when tab/browser is closing or losing focus
+   */
+  updateUserPresenceKeepalive(
+    userId: string,
+    presence: {
+      isOnline: boolean;
+      lastSeenAt: string;
+      activeSessionId?: string;
+      isSplitScreen?: boolean;
+      currentTab?: string;
+      currentTabLabel?: string;
+      sessionId?: string;
+      sessionInfo?: UserSessionInfo;
+    }
+  ): void {
+    if (typeof fetch === 'undefined') return;
+    const docId = toUserDocId(userId);
+    const payload: Record<string, unknown> = {
+      isOnline: presence.isOnline,
+      isSplitScreen: Boolean(presence.isSplitScreen),
+      lastSeenAt: presence.lastSeenAt,
+      _kind: 'user',
+    };
+    const masks = ['isOnline', 'isSplitScreen', 'lastSeenAt', '_kind'];
+
+    if (presence.activeSessionId) {
+      payload.activeSessionId = presence.activeSessionId;
+      masks.push('activeSessionId');
+    }
+    if (presence.currentTab) {
+      payload.currentTab = presence.currentTab;
+      masks.push('currentTab');
+    }
+    if (presence.currentTabLabel) {
+      payload.currentTabLabel = presence.currentTabLabel;
+      masks.push('currentTabLabel');
+    }
+    if (presence.sessionId && presence.sessionInfo) {
+      payload.activeSessions = {
+        [presence.sessionId]: presence.sessionInfo,
+      };
+      const safeSegment = /^[A-Za-z_][A-Za-z0-9_]*$/.test(presence.sessionId)
+        ? presence.sessionId
+        : `\`${presence.sessionId}\``;
+      masks.push(`activeSessions.${safeSegment}`);
+    }
+
+    try {
+      fetch(buildSettingsRestUrl(docId, masks), {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ fields: toFirestoreFields(stripUndefined(payload)) }),
+        keepalive: true,
+      }).catch(() => {});
+    } catch {
+      // Best-effort keepalive write
+    }
+  },
+
+  /**
+   * Keepalive REST write for supervision alerts during pagehide / beforeunload / tab close
+   */
+  savePresenceAlertKeepalive(alert: AdminPresenceAlert): void {
+    if (typeof fetch === 'undefined') return;
+    const docId = toAlertDocId(alert.id);
+    try {
+      fetch(buildSettingsRestUrl(docId), {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          fields: toFirestoreFields(stripUndefined({ ...alert, _kind: 'alert' })),
+        }),
+        keepalive: true,
+      }).catch(() => {});
+    } catch {
+      // Best-effort keepalive write
+    }
+  },
+
+  /**
+   * Save presence / split-screen / dual-login alert for Super Admin
+   */
+  async savePresenceAlert(alert: AdminPresenceAlert): Promise<void> {
+    const docId = toAlertDocId(alert.id);
+    try {
+      await setDoc(
+        doc(db, COLLECTIONS.SETTINGS, docId),
+        stripUndefined({ ...alert, _kind: 'alert' })
+      );
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, `${COLLECTIONS.SETTINGS}/${docId}`);
+    }
+  },
+
+  /**
+   * Mark all presence alerts as read
+   */
+  async markAllPresenceAlertsRead(alerts: AdminPresenceAlert[]): Promise<void> {
+    const unread = alerts.filter((a) => !a.isRead);
+    if (unread.length === 0) return;
+    try {
+      await commitBatchedWrites(
+        unread.map((a) => ({
+          type: 'set',
+          ref: doc(db, COLLECTIONS.SETTINGS, toAlertDocId(a.id)),
+          data: { ...a, isRead: true, _kind: 'alert' },
+        }))
+      );
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, COLLECTIONS.SETTINGS);
+    }
+  },
+
+  /**
+   * Clear all presence alerts
+   */
+  async clearPresenceAlerts(): Promise<void> {
+    try {
+      const snap = await getDocs(collection(db, COLLECTIONS.SETTINGS));
+      const ops: Array<{ type: 'delete'; ref: ReturnType<typeof doc> }> = [];
+      snap.forEach((d) => {
+        if (d.id.startsWith(ALERT_DOC_PREFIX)) {
+          ops.push({ type: 'delete', ref: d.ref });
+        }
+      });
+      await commitBatchedWrites(ops);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, COLLECTIONS.SETTINGS);
     }
   },
 
