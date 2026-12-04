@@ -323,7 +323,27 @@ export default function App() {
     const docAny = document as Document & {
       webkitFullscreenElement?: Element | null;
     };
-    let wasFullscreen = Boolean(document.fullscreenElement || docAny.webkitFullscreenElement);
+    const isDomFullscreenNow = () =>
+      Boolean(document.fullscreenElement || docAny.webkitFullscreenElement);
+    const isViewportFullscreenNow = () => {
+      if (isDomFullscreenNow()) return true;
+      try {
+        if (window.matchMedia?.('(display-mode: fullscreen)')?.matches) return true;
+      } catch {
+        // Ignore matchMedia error
+      }
+      const sw = window.screen?.width || 0;
+      const sh = window.screen?.height || 0;
+      if (sw > 0 && sh > 0) {
+        const isLandscape = window.innerWidth > window.innerHeight;
+        const expW = isLandscape ? Math.max(sw, sh) : Math.min(sw, sh);
+        const expH = isLandscape ? Math.min(sw, sh) : Math.max(sw, sh);
+        return window.innerWidth >= expW - 24 && window.innerHeight >= expH - 24;
+      }
+      return false;
+    };
+    let wasDomFullscreen = isDomFullscreenNow();
+    let wasBrowserFullscreen = isViewportFullscreenNow();
 
     const isNativeFormPickerFocused = (): boolean => {
       const el = document.activeElement as HTMLElement | null;
@@ -482,19 +502,18 @@ export default function App() {
     };
 
     const handleFullscreenChange = () => {
-      const isNowFullscreen = Boolean(
-        document.fullscreenElement || docAny.webkitFullscreenElement
-      );
+      const isNowDomFs = isDomFullscreenNow();
       const userObj = currentUserRef.current;
-      if (wasFullscreen && !isNowFullscreen && userObj) {
+      if (wasDomFullscreen && !isNowDomFs && userObj) {
         emitPresenceAlert(
           userObj,
           'keluar_aplikasi',
           `${userObj.name} keluar dari mode layar penuh (Fullscreen).`,
-          { keepalive: true }
+          { force: true, keepalive: true }
         );
       }
-      wasFullscreen = isNowFullscreen;
+      wasDomFullscreen = isNowDomFs;
+      wasBrowserFullscreen = isViewportFullscreenNow();
     };
 
     const handleBeforePrint = () => {
@@ -510,6 +529,16 @@ export default function App() {
       resizeTimer = setTimeout(() => {
         const userObj = currentUserRef.current;
         if (!userObj || document.visibilityState !== 'visible') return;
+        const isNowBrowserFs = isViewportFullscreenNow();
+        if (wasBrowserFullscreen && !isNowBrowserFs) {
+          emitPresenceAlert(
+            userObj,
+            'keluar_aplikasi',
+            `${userObj.name} keluar dari mode layar penuh (Fullscreen / F11).`,
+            { force: true, keepalive: true }
+          );
+        }
+        wasBrowserFullscreen = isNowBrowserFs;
         const splitRes = detectSplitScreen();
         if (splitRes.isSplit !== lastSplitRef.current) {
           lastSplitRef.current = splitRes.isSplit;
@@ -603,23 +632,34 @@ export default function App() {
     }
   }, [currentUser, users, emitPresenceAlert]);
 
-  // Attempt fullscreen on opening / first user interaction when supported by browser
+  // Attempt fullscreen on opening and upon first click/tap after login
   useEffect(() => {
     const requestFs = () => {
       try {
-        if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
-          document.documentElement.requestFullscreen().catch(() => {});
+        const docEl = document.documentElement as HTMLElement & {
+          webkitRequestFullscreen?: () => Promise<void> | void;
+        };
+        const docAny = document as Document & {
+          webkitFullscreenElement?: Element | null;
+        };
+        if (document.fullscreenElement || docAny.webkitFullscreenElement) return;
+        if (docEl.requestFullscreen) {
+          docEl.requestFullscreen().catch(() => {});
+        } else if (docEl.webkitRequestFullscreen) {
+          Promise.resolve(docEl.webkitRequestFullscreen()).catch(() => {});
         }
       } catch {
         // Ignore browser/iframe fullscreen restrictions
       }
     };
     requestFs();
-    window.addEventListener('pointerdown', requestFs, { once: true });
+    window.addEventListener('click', requestFs, { once: true });
+    window.addEventListener('touchend', requestFs, { once: true });
     return () => {
-      window.removeEventListener('pointerdown', requestFs);
+      window.removeEventListener('click', requestFs);
+      window.removeEventListener('touchend', requestFs);
     };
-  }, []);
+  }, [currentUser?.id]);
 
   // Google Drive Auth state listener
   useEffect(() => {
@@ -1468,6 +1508,23 @@ export default function App() {
             activeSessions: mergedSessions,
           };
           setCurrentUser(onlineAdmin);
+          try {
+            const docEl = document.documentElement as HTMLElement & {
+              webkitRequestFullscreen?: () => Promise<void> | void;
+            };
+            const docAny = document as Document & {
+              webkitFullscreenElement?: Element | null;
+            };
+            if (!document.fullscreenElement && !docAny.webkitFullscreenElement) {
+              if (docEl.requestFullscreen) {
+                docEl.requestFullscreen().catch(() => {});
+              } else if (docEl.webkitRequestFullscreen) {
+                Promise.resolve(docEl.webkitRequestFullscreen()).catch(() => {});
+              }
+            }
+          } catch {
+            // Ignore browser/iframe fullscreen restrictions
+          }
           setUsers((prev) =>
             prev.some((u) => u.id === onlineAdmin.id)
               ? prev.map((u) => (u.id === onlineAdmin.id ? onlineAdmin : u))

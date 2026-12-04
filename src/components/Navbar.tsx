@@ -44,20 +44,42 @@ export function Navbar({
   const isSuperAdmin = currentUser.role === 'super_admin';
 
   useEffect(() => {
+    const docAny = document as Document & {
+      webkitFullscreenElement?: Element | null;
+    };
     const syncFullscreen = () => {
-      setIsFullscreen(Boolean(document.fullscreenElement));
+      setIsFullscreen(Boolean(document.fullscreenElement || docAny.webkitFullscreenElement));
     };
     syncFullscreen();
     document.addEventListener('fullscreenchange', syncFullscreen);
-    return () => document.removeEventListener('fullscreenchange', syncFullscreen);
+    document.addEventListener('webkitfullscreenchange', syncFullscreen);
+    return () => {
+      document.removeEventListener('fullscreenchange', syncFullscreen);
+      document.removeEventListener('webkitfullscreenchange', syncFullscreen);
+    };
   }, []);
 
   const handleToggleFullscreen = async () => {
     try {
-      if (!document.fullscreenElement) {
-        await document.documentElement.requestFullscreen();
+      const docEl = document.documentElement as HTMLElement & {
+        webkitRequestFullscreen?: () => Promise<void> | void;
+      };
+      const docAny = document as Document & {
+        webkitFullscreenElement?: Element | null;
+        webkitExitFullscreen?: () => Promise<void> | void;
+      };
+      if (!document.fullscreenElement && !docAny.webkitFullscreenElement) {
+        if (docEl.requestFullscreen) {
+          await docEl.requestFullscreen();
+        } else if (docEl.webkitRequestFullscreen) {
+          await Promise.resolve(docEl.webkitRequestFullscreen());
+        }
       } else {
-        await document.exitFullscreen();
+        if (document.exitFullscreen) {
+          await document.exitFullscreen();
+        } else if (docAny.webkitExitFullscreen) {
+          await Promise.resolve(docAny.webkitExitFullscreen());
+        }
       }
     } catch {
       // Ignore if fullscreen is blocked by iframe/browser policy
@@ -142,7 +164,7 @@ export function Navbar({
             type="button"
             onClick={handleToggleFullscreen}
             title={isFullscreen ? 'Keluar Layar Penuh' : 'Mode Layar Penuh'}
-            className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold transition cursor-pointer whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 px-2.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold transition cursor-pointer whitespace-nowrap"
           >
             {isFullscreen ? (
               <Minimize2 className="w-4 h-4 text-emerald-700" />
