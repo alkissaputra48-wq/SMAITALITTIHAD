@@ -150,28 +150,39 @@ export function UserManagement({
 
   const inactiveUsersCount = registeredUsers.length - onlineUsers.length;
   const splitScreenUsers = useMemo(
-    () => registeredUsers.filter((u) => presenceByUserId.get(u.id)?.isSplitScreen),
+    () =>
+      registeredUsers.filter(
+        (u) => u.role !== 'super_admin' && presenceByUserId.get(u.id)?.isSplitScreen
+      ),
     [registeredUsers, presenceByUserId]
   );
   const multiLoginUsers = useMemo(
-    () => registeredUsers.filter((u) => presenceByUserId.get(u.id)?.isMultiLogin),
+    () =>
+      registeredUsers.filter(
+        (u) => u.role !== 'super_admin' && presenceByUserId.get(u.id)?.isMultiLogin
+      ),
     [registeredUsers, presenceByUserId]
   );
   const warningUsers = useMemo(
     () =>
       registeredUsers.filter((u) => {
+        if (u.role === 'super_admin') return false;
         const p = presenceByUserId.get(u.id);
         return Boolean(p?.isSplitScreen || p?.isMultiLogin);
       }),
     [registeredUsers, presenceByUserId]
   );
-  const unreadAlertsCount = useMemo(
-    () => presenceAlerts.filter((a) => !a.isRead).length,
+  const monitoredAlerts = useMemo(
+    () => presenceAlerts.filter((a) => a.userRole !== 'super_admin'),
     [presenceAlerts]
+  );
+  const unreadAlertsCount = useMemo(
+    () => monitoredAlerts.filter((a) => !a.isRead).length,
+    [monitoredAlerts]
   );
   const filteredAlerts = useMemo(() => {
     if (alertFilterMode === 'tab') {
-      return presenceAlerts.filter(
+      return monitoredAlerts.filter(
         (a) =>
           a.type === 'pindah_tab' ||
           a.type === 'buat_tab_baru' ||
@@ -180,7 +191,7 @@ export function UserManagement({
       );
     }
     if (alertFilterMode === 'browser') {
-      return presenceAlerts.filter(
+      return monitoredAlerts.filter(
         (a) =>
           a.type === 'keluar_browser' ||
           a.type === 'keluar_aplikasi' ||
@@ -190,7 +201,7 @@ export function UserManagement({
       );
     }
     if (alertFilterMode === 'warning') {
-      return presenceAlerts.filter(
+      return monitoredAlerts.filter(
         (a) =>
           a.type === 'membagi_layar' ||
           a.type === 'login_ganda' ||
@@ -198,12 +209,12 @@ export function UserManagement({
           a.type === 'keluar_aplikasi'
       );
     }
-    return presenceAlerts;
-  }, [presenceAlerts, alertFilterMode]);
+    return monitoredAlerts;
+  }, [monitoredAlerts, alertFilterMode]);
 
   const latestTabEventByUserId = useMemo(() => {
     const map = new Map<string, AdminPresenceAlert>();
-    presenceAlerts.forEach((a) => {
+    monitoredAlerts.forEach((a) => {
       if (
         (a.type === 'pindah_tab' ||
           a.type === 'buat_tab_baru' ||
@@ -215,11 +226,11 @@ export function UserManagement({
       }
     });
     return map;
-  }, [presenceAlerts]);
+  }, [monitoredAlerts]);
 
   const violationCountByUserId = useMemo(() => {
     const map = new Map<string, number>();
-    presenceAlerts.forEach((a) => {
+    monitoredAlerts.forEach((a) => {
       if (
         a.type === 'buat_tab_baru' ||
         a.type === 'keluar_aplikasi' ||
@@ -231,7 +242,7 @@ export function UserManagement({
       }
     });
     return map;
-  }, [presenceAlerts]);
+  }, [monitoredAlerts]);
 
   const displayedRegisteredUsers = useMemo(() => {
     if (userFilterMode === 'online') return onlineUsers;
@@ -1030,12 +1041,12 @@ export function UserManagement({
                         Tab: {summary.currentTabLabel}
                       </span>
                     )}
-                    {summary?.isSplitScreen && (
+                    {ou.role !== 'super_admin' && summary?.isSplitScreen && (
                       <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300">
                         Membagi Layar
                       </span>
                     )}
-                    {summary?.isMultiLogin && (
+                    {ou.role !== 'super_admin' && summary?.isMultiLogin && (
                       <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-rose-100 text-rose-800 border border-rose-300">
                         {summary.activeSessionCount} Tempat
                       </span>
@@ -1110,7 +1121,7 @@ export function UserManagement({
                   <span>Tandai Dibaca</span>
                 </button>
               )}
-              {onClearAlerts && presenceAlerts.length > 0 && (
+              {onClearAlerts && monitoredAlerts.length > 0 && (
                 confirmClearLog ? (
                   <div className="inline-flex items-center gap-1">
                     <button
@@ -1311,7 +1322,7 @@ export function UserManagement({
               <div
                 key={u.id}
                 className={`p-4 space-y-3 transition ${
-                  summary.isMultiLogin || summary.isSplitScreen
+                  u.role !== 'super_admin' && (summary.isMultiLogin || summary.isSplitScreen)
                     ? 'bg-amber-50/35 hover:bg-amber-50/60'
                     : isOnline
                     ? 'bg-emerald-50/25 hover:bg-emerald-50/45'
@@ -1370,19 +1381,19 @@ export function UserManagement({
                             <span>Tab: {summary.currentTabLabel}</span>
                           </span>
                         )}
-                        {summary.isSplitScreen && (
+                        {u.role !== 'super_admin' && summary.isSplitScreen && (
                           <span className="inline-flex items-center gap-1 text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-300 px-2 py-0.5 rounded-md">
                             <SplitSquareHorizontal className="w-3 h-3" />
                             <span>Membagi Layar</span>
                           </span>
                         )}
-                        {summary.isMultiLogin && (
+                        {u.role !== 'super_admin' && summary.isMultiLogin && (
                           <span className="inline-flex items-center gap-1 text-[10px] font-bold bg-rose-100 text-rose-800 border border-rose-300 px-2 py-0.5 rounded-md">
                             <MonitorSmartphone className="w-3 h-3" />
                             <span>Login di {summary.activeSessionCount} Tempat</span>
                           </span>
                         )}
-                        {(violationCountByUserId.get(u.id) || 0) > 0 && (
+                        {u.role !== 'super_admin' && (violationCountByUserId.get(u.id) || 0) > 0 && (
                           <span className="inline-flex items-center gap-1 text-[10px] font-bold bg-orange-100 text-orange-800 border border-orange-300 px-2 py-0.5 rounded-md">
                             <AlertOctagon className="w-3 h-3" />
                             <span>{violationCountByUserId.get(u.id)}x Keluar / Tab</span>

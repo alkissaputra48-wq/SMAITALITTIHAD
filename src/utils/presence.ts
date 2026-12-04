@@ -120,38 +120,62 @@ export function detectSplitScreen(): { isSplit: boolean; screenInfo: string } {
   const innerH = window.innerHeight || 0;
   const outerW = window.outerWidth || innerW;
   const outerH = window.outerHeight || innerH;
-  const availW = window.screen?.availWidth || innerW;
-  const availH = window.screen?.availHeight || innerH;
+  const rawAvailW = window.screen?.availWidth || window.screen?.width || innerW;
+  const rawAvailH = window.screen?.availHeight || window.screen?.height || innerH;
 
-  const screenInfo = `${innerW}x${innerH} (Layar ${availW}x${availH})`;
+  // iOS/iPadOS Safari keeps screen.availWidth in portrait even when rotated;
+  // normalize expected screen dimensions to match current viewport orientation.
+  const isLandscape = innerW > innerH;
+  const expectedW = isLandscape ? Math.max(rawAvailW, rawAvailH) : Math.min(rawAvailW, rawAvailH);
+  const expectedH = isLandscape ? Math.min(rawAvailW, rawAvailH) : Math.max(rawAvailW, rawAvailH);
 
-  if (availW <= 0 || availH <= 0) {
+  const screenInfo = `${innerW}x${innerH} (Layar ${expectedW}x${expectedH})`;
+
+  if (expectedW <= 0 || expectedH <= 0) {
     return { isSplit: false, screenInfo };
   }
 
-  const activeTag = document.activeElement?.tagName;
-  const isTypingInInput = activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT';
+  const activeEl = document.activeElement as HTMLElement | null;
+  const activeTag = activeEl?.tagName;
+  const isTypingInInput =
+    activeTag === 'INPUT' ||
+    activeTag === 'TEXTAREA' ||
+    activeTag === 'SELECT' ||
+    Boolean(activeEl?.isContentEditable);
+  const vvHeight = window.visualViewport?.height;
+  const isVirtualKeyboardOpen =
+    isTypingInInput || (typeof vvHeight === 'number' && innerH > 0 && vvHeight < innerH * 0.78);
 
   // Desktop / large tablet split-screen check
-  if (availW >= 900) {
-    const narrowWindow = outerW < availW * 0.8 || innerW < availW * 0.76;
-    const shortWindow = outerH < availH * 0.72;
+  if (expectedW >= 900) {
+    const narrowWindow = outerW < expectedW * 0.82 || innerW < expectedW * 0.8;
+    const shortWindow =
+      !isVirtualKeyboardOpen && (outerH < expectedH * 0.72 || innerH < expectedH * 0.65);
     return { isSplit: narrowWindow || shortWindow, screenInfo };
   }
 
-  // Mobile / small tablet split-screen check (ignore vertical shrink caused by virtual keyboard)
-  const horizontalSplit = innerW < availW * 0.78;
-  const verticalSplit = !isTypingInInput && innerH < availH * 0.68;
+  // Phone / smaller tablet split-screen or floating window check (ignore virtual keyboard shrink)
+  const horizontalSplit = innerW < expectedW * 0.82;
+  const verticalSplit = !isVirtualKeyboardOpen && innerH < expectedH * 0.68;
   return { isSplit: horizontalSplit || verticalSplit, screenInfo };
 }
 
 export function getDeviceLabel(): string {
   if (typeof navigator === 'undefined') return 'Browser';
   const ua = navigator.userAgent || '';
-  const os = /Android/i.test(ua)
-    ? 'Android'
-    : /iPhone|iPad|iPod/i.test(ua)
-    ? 'iOS'
+  const isIpad =
+    /iPad/i.test(ua) ||
+    (/Macintosh/i.test(ua) && typeof navigator.maxTouchPoints === 'number' && navigator.maxTouchPoints > 1);
+  const isAndroid = /Android/i.test(ua);
+  const isAndroidTablet = isAndroid && !/Mobile/i.test(ua);
+  const os = isIpad
+    ? 'Tablet iPad'
+    : /iPhone|iPod/i.test(ua)
+    ? 'HP iPhone'
+    : isAndroidTablet
+    ? 'Tablet Android'
+    : isAndroid
+    ? 'HP Android'
     : /Windows/i.test(ua)
     ? 'Windows'
     : /Mac/i.test(ua)
@@ -161,9 +185,11 @@ export function getDeviceLabel(): string {
     : 'Perangkat';
   const browser = /Edg/i.test(ua)
     ? 'Edge'
-    : /Chrome/i.test(ua)
+    : /SamsungBrowser/i.test(ua)
+    ? 'Samsung Browser'
+    : /CriOS|Chrome/i.test(ua)
     ? 'Chrome'
-    : /Firefox/i.test(ua)
+    : /FxiOS|Firefox/i.test(ua)
     ? 'Firefox'
     : /Safari/i.test(ua)
     ? 'Safari'

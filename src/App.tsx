@@ -157,6 +157,7 @@ export default function App() {
         keepalive?: boolean;
       }
     ) => {
+      if (targetUser.role === 'super_admin') return;
       const now = Date.now();
       const dedupeKey = `${targetUser.id}:${type}`;
       const lastSent = lastAlertSentAtRef.current[dedupeKey] || 0;
@@ -317,14 +318,23 @@ export default function App() {
       );
     }
 
-    const interval = setInterval(() => {
-      if (document.visibilityState === 'visible' && document.hasFocus()) {
-        syncMySession(true);
-      }
-    }, 15_000);
+    let lastActiveTickAt = Date.now();
+    let lastHeartbeatSyncAt = Date.now();
+    const docAny = document as Document & {
+      webkitFullscreenElement?: Element | null;
+    };
+    let wasFullscreen = Boolean(document.fullscreenElement || docAny.webkitFullscreenElement);
 
-    let blurTimer: ReturnType<typeof setTimeout> | null = null;
-    let wasFullscreen = Boolean(document.fullscreenElement);
+    const isNativeFormPickerFocused = (): boolean => {
+      const el = document.activeElement as HTMLElement | null;
+      if (!el) return false;
+      if (el.tagName === 'SELECT') return true;
+      if (el.tagName === 'INPUT') {
+        const type = ((el as HTMLInputElement).type || '').toLowerCase();
+        return ['date', 'time', 'month', 'week', 'datetime-local', 'file', 'color'].includes(type);
+      }
+      return false;
+    };
 
     const markLeftBrowserOrTab = (
       alertType: AdminAlertType,
@@ -343,12 +353,32 @@ export default function App() {
       }
     };
 
+    const checkSleepOrFreezeGap = () => {
+      const now = Date.now();
+      const gapMs = now - lastActiveTickAt;
+      lastActiveTickAt = now;
+      const userObj = currentUserRef.current;
+      if (gapMs >= 18_000 && userObj && lastVisibilityActiveRef.current) {
+        lastVisibilityActiveRef.current = false;
+        const gapSecs = Math.max(1, Math.round(gapMs / 1000));
+        emitPresenceAlert(
+          userObj,
+          'keluar_browser',
+          `${userObj.name} terdeteksi meninggalkan aplikasi / layar HP-tablet terkunci selama ${gapSecs} detik.`,
+          { keepalive: true }
+        );
+      }
+    };
+
     const markReturnedToBrowser = () => {
+      checkSleepOrFreezeGap();
       const userObj = currentUserRef.current;
       if (!userObj) return;
       if (document.visibilityState !== 'visible') return;
       const wasInactive = !lastVisibilityActiveRef.current;
       lastVisibilityActiveRef.current = true;
+      lastActiveTickAt = Date.now();
+      lastHeartbeatSyncAt = Date.now();
       const splitRes = detectSplitScreen();
       lastSplitRef.current = splitRes.isSplit;
       syncMySession(true, splitRes.isSplit);
@@ -370,11 +400,25 @@ export default function App() {
       }
     };
 
-    const handleVisibility = () => {
-      if (blurTimer) {
-        clearTimeout(blurTimer);
-        blurTimer = null;
+    const interval = setInterval(() => {
+      const now = Date.now();
+      const userObj = currentUserRef.current;
+      if (!userObj) return;
+      if (document.visibilityState === 'visible' && document.hasFocus()) {
+        checkSleepOrFreezeGap();
+        if (now - lastHeartbeatSyncAt >= 14_500) {
+          lastHeartbeatSyncAt = now;
+          syncMySession(true);
+        }
+      } else if (lastVisibilityActiveRef.current) {
+        markLeftBrowserOrTab(
+          'keluar_browser',
+          `${userObj.name} keluar dari fokus tampilan aplikasi di perangkat.`
+        );
       }
+    }, 4_000);
+
+    const handleVisibility = () => {
       const userObj = currentUserRef.current;
       if (!userObj) return;
       if (document.visibilityState !== 'visible') {
@@ -387,27 +431,25 @@ export default function App() {
       }
     };
 
+    // Execute synchronously with zero setTimeout so mobile/tablet OS suspension cannot freeze or cancel detection
     const handleWindowBlur = () => {
-      if (isDriveLoggingInRef.current || isPrintingRef.current) return;
-      if (blurTimer) clearTimeout(blurTimer);
-      blurTimer = setTimeout(() => {
-        const userObj = currentUserRef.current;
-        if (!userObj || isDriveLoggingInRef.current || isPrintingRef.current) return;
-        if (!document.hasFocus() || document.visibilityState !== 'visible') {
-          markLeftBrowserOrTab(
-            'keluar_browser',
-            `${userObj.name} keluar dari fokus menu web aplikasi (membuka tab lain / klik di luar aplikasi).`
-          );
-        }
-      }, 80);
+      if (isDriveLoggingInRef.current || isPrintingRef.current || isNativeFormPickerFocused()) return;
+      const userObj = currentUserRef.current;
+      if (!userObj) return;
+      markLeftBrowserOrTab(
+        'keluar_browser',
+        `${userObj.name} keluar dari fokus menu web aplikasi (berpindah tab / membuka aplikasi lain / tab overview).`
+      );
     };
 
     const handleWindowFocus = () => {
-      if (blurTimer) {
-        clearTimeout(blurTimer);
-        blurTimer = null;
-      }
       if (document.visibilityState === 'visible') {
+        markReturnedToBrowser();
+      }
+    };
+
+    const handleTouchReturn = () => {
+      if (document.visibilityState === 'visible' && !lastVisibilityActiveRef.current) {
         markReturnedToBrowser();
       }
     };
@@ -440,7 +482,9 @@ export default function App() {
     };
 
     const handleFullscreenChange = () => {
-      const isNowFullscreen = Boolean(document.fullscreenElement);
+      const isNowFullscreen = Boolean(
+        document.fullscreenElement || docAny.webkitFullscreenElement
+      );
       const userObj = currentUserRef.current;
       if (wasFullscreen && !isNowFullscreen && userObj) {
         emitPresenceAlert(
@@ -479,14 +523,10 @@ export default function App() {
             );
           }
         }
-      }, 450);
+      }, 150);
     };
 
     const handleUnloadOrFreeze = () => {
-      if (blurTimer) {
-        clearTimeout(blurTimer);
-        blurTimer = null;
-      }
       const userObj = currentUserRef.current;
       if (!userObj) return;
       markLeftBrowserOrTab(
@@ -497,30 +537,43 @@ export default function App() {
     };
 
     document.addEventListener('visibilitychange', handleVisibility);
+    document.addEventListener('webkitvisibilitychange', handleVisibility);
     document.addEventListener('fullscreenchange', handleFullscreenChange);
+    document.addEventListener('webkitfullscreenchange', handleFullscreenChange);
     document.addEventListener('freeze', handleUnloadOrFreeze);
+    document.addEventListener('resume', handleWindowFocus);
     window.addEventListener('blur', handleWindowBlur);
     window.addEventListener('focus', handleWindowFocus);
+    window.addEventListener('pageshow', handleWindowFocus);
+    window.addEventListener('touchstart', handleTouchReturn, { passive: true });
     window.addEventListener('keydown', handleKeyDownProctor, true);
     window.addEventListener('beforeprint', handleBeforePrint);
     window.addEventListener('afterprint', handleAfterPrint);
     window.addEventListener('resize', handleResize);
+    window.addEventListener('orientationchange', handleResize);
+    window.visualViewport?.addEventListener('resize', handleResize);
     window.addEventListener('pagehide', handleUnloadOrFreeze);
     window.addEventListener('beforeunload', handleUnloadOrFreeze);
 
     return () => {
       clearInterval(interval);
-      if (blurTimer) clearTimeout(blurTimer);
       if (resizeTimer) clearTimeout(resizeTimer);
       document.removeEventListener('visibilitychange', handleVisibility);
+      document.removeEventListener('webkitvisibilitychange', handleVisibility);
       document.removeEventListener('fullscreenchange', handleFullscreenChange);
+      document.removeEventListener('webkitfullscreenchange', handleFullscreenChange);
       document.removeEventListener('freeze', handleUnloadOrFreeze);
+      document.removeEventListener('resume', handleWindowFocus);
       window.removeEventListener('blur', handleWindowBlur);
       window.removeEventListener('focus', handleWindowFocus);
+      window.removeEventListener('pageshow', handleWindowFocus);
+      window.removeEventListener('touchstart', handleTouchReturn);
       window.removeEventListener('keydown', handleKeyDownProctor, true);
       window.removeEventListener('beforeprint', handleBeforePrint);
       window.removeEventListener('afterprint', handleAfterPrint);
       window.removeEventListener('resize', handleResize);
+      window.removeEventListener('orientationchange', handleResize);
+      window.visualViewport?.removeEventListener('resize', handleResize);
       window.removeEventListener('pagehide', handleUnloadOrFreeze);
       window.removeEventListener('beforeunload', handleUnloadOrFreeze);
     };
@@ -1323,15 +1376,16 @@ export default function App() {
 
   const availableClasses = Array.from(new Set(students.map((s) => s.classId))).sort();
   const pendingUsersCount = users.filter((u) => u.approvalStatus === 'pending').length;
-  const unreadAlertsCount = presenceAlerts.filter((a) => !a.isRead).length;
+  const monitoredPresenceAlerts = presenceAlerts.filter((a) => a.userRole !== 'super_admin');
+  const unreadAlertsCount = monitoredPresenceAlerts.filter((a) => !a.isRead).length;
   const livePopupAlert = isSuperAdmin
-    ? presenceAlerts.find(
+    ? monitoredPresenceAlerts.find(
         (a) =>
           !a.isRead &&
           !dismissedAlertIds.has(a.id) &&
           a.sessionId !== sessionIdRef.current
       ) ||
-      presenceAlerts.find(
+      monitoredPresenceAlerts.find(
         (a) =>
           !a.isRead &&
           !dismissedAlertIds.has(a.id) &&
@@ -1802,7 +1856,7 @@ export default function App() {
               students={students}
               attendanceRecords={attendanceRecords}
               currentUser={currentUser}
-              presenceAlerts={presenceAlerts}
+              presenceAlerts={monitoredPresenceAlerts}
               proctorSoundEnabled={proctorSoundEnabled}
               onToggleProctorSound={handleToggleProctorSound}
               onMarkAlertsRead={handleMarkAlertsRead}
