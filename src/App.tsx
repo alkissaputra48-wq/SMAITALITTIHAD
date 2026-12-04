@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import {
   Student,
   AttendanceRecord,
@@ -93,6 +93,44 @@ export default function App() {
   const [isDriveLoggingIn, setIsDriveLoggingIn] = useState<boolean>(false);
 
   const todayStr = getLocalDateStr();
+  const sessionIdRef = useRef(`sess-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`);
+
+  // Real-time online presence heartbeat for logged-in user
+  useEffect(() => {
+    const activeUserId = currentUser?.id;
+    if (!activeUserId) return;
+
+    const sendHeartbeat = (isOnline: boolean) => {
+      FirestoreService.updateUserPresence(activeUserId, {
+        isOnline,
+        lastSeenAt: new Date().toISOString(),
+        activeSessionId: sessionIdRef.current,
+      }).catch(console.warn);
+    };
+
+    sendHeartbeat(true);
+    const interval = setInterval(() => sendHeartbeat(true), 45_000);
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        sendHeartbeat(true);
+      }
+    };
+    const handleUnload = () => {
+      sendHeartbeat(false);
+    };
+
+    document.addEventListener('visibilitychange', handleVisibility);
+    window.addEventListener('pagehide', handleUnload);
+    window.addEventListener('beforeunload', handleUnload);
+
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('pagehide', handleUnload);
+      window.removeEventListener('beforeunload', handleUnload);
+    };
+  }, [currentUser?.id]);
 
   // Attempt fullscreen on opening / first user interaction when supported by browser
   useEffect(() => {
@@ -714,9 +752,21 @@ export default function App() {
   }, []);
 
   const handleLogout = useCallback(() => {
+    if (currentUser?.id) {
+      const nowIso = new Date().toISOString();
+      setUsers((prev) =>
+        prev.map((u) =>
+          u.id === currentUser.id ? { ...u, isOnline: false, lastSeenAt: nowIso } : u
+        )
+      );
+      FirestoreService.updateUserPresence(currentUser.id, {
+        isOnline: false,
+        lastSeenAt: nowIso,
+      }).catch(console.warn);
+    }
     setCurrentUser(null);
     setCurrentTab('dashboard');
-  }, []);
+  }, [currentUser?.id]);
 
   const isSuperAdmin = currentUser?.role === 'super_admin';
   const allowedMenus = getUserAllowedMenus(currentUser);
@@ -747,8 +797,21 @@ export default function App() {
         onRegisterUser={handleAddUser}
         onGoogleAdminLogin={handleGoogleAdminLogin}
         onLoginSuccess={(loggedAdmin, driveToken) => {
-          setCurrentUser(loggedAdmin);
-          if (loggedAdmin.role === 'walas' && getUserAllowedMenus(loggedAdmin).has('walas')) {
+          const nowIso = new Date().toISOString();
+          const onlineAdmin: User = {
+            ...loggedAdmin,
+            isOnline: true,
+            lastLoginAt: nowIso,
+            lastSeenAt: nowIso,
+            activeSessionId: sessionIdRef.current,
+          };
+          setCurrentUser(onlineAdmin);
+          setUsers((prev) =>
+            prev.some((u) => u.id === onlineAdmin.id)
+              ? prev.map((u) => (u.id === onlineAdmin.id ? onlineAdmin : u))
+              : [...prev, onlineAdmin]
+          );
+          if (onlineAdmin.role === 'walas' && getUserAllowedMenus(onlineAdmin).has('walas')) {
             setCurrentTab('walas');
           } else {
             setCurrentTab('dashboard');
@@ -756,7 +819,7 @@ export default function App() {
           if (driveToken) {
             setDriveAccessToken(driveToken);
           }
-          FirestoreService.saveUser(loggedAdmin).catch(console.warn);
+          FirestoreService.saveUser(onlineAdmin).catch(console.warn);
         }}
       />
     );

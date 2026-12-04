@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { AttendanceRecord, Student, User, UserRole } from '../../types';
 import { hashPassword, sanitizeDocId } from '../../services/crypto';
 import {
@@ -25,6 +25,21 @@ import {
   XCircle,
   Clock,
 } from 'lucide-react';
+
+const ONLINE_STALE_MS = 150_000;
+
+export function isUserCurrentlyOnline(
+  user: User,
+  currentUserId: string,
+  nowMs: number = Date.now()
+): boolean {
+  if (user.id === currentUserId) return true;
+  if (user.isOnline !== true) return false;
+  if (!user.lastSeenAt) return true;
+  const parsed = Date.parse(user.lastSeenAt);
+  if (Number.isNaN(parsed)) return true;
+  return nowMs - parsed <= ONLINE_STALE_MS;
+}
 
 interface UserManagementProps {
   users: User[];
@@ -73,7 +88,14 @@ export function UserManagement({
   const [editingAssignedClassId, setEditingAssignedClassId] = useState<string>('');
   const [pendingMenusMap, setPendingMenusMap] = useState<Record<string, string[]>>({});
   const [pendingClassMap, setPendingClassMap] = useState<Record<string, string>>({});
+  const [userFilterMode, setUserFilterMode] = useState<'all' | 'online'>('all');
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [feedbackMsg, setFeedbackMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    const timer = setInterval(() => setNowMs(Date.now()), 30_000);
+    return () => clearInterval(timer);
+  }, []);
 
   const pendingUsers = useMemo(
     () => users.filter((u) => u.approvalStatus === 'pending'),
@@ -84,6 +106,25 @@ export function UserManagement({
     () => users.filter((u) => u.approvalStatus !== 'pending'),
     [users]
   );
+
+  const onlineUsers = useMemo(
+    () =>
+      registeredUsers.filter((u) =>
+        isUserCurrentlyOnline(u, currentUser.id, nowMs)
+      ),
+    [registeredUsers, currentUser.id, nowMs]
+  );
+
+  const displayedRegisteredUsers = useMemo(() => {
+    if (userFilterMode === 'online') return onlineUsers;
+    // Sort online users to the top while keeping list stable
+    return [...registeredUsers].sort((a, b) => {
+      const aOnline = isUserCurrentlyOnline(a, currentUser.id, nowMs);
+      const bOnline = isUserCurrentlyOnline(b, currentUser.id, nowMs);
+      if (aOnline !== bOnline) return aOnline ? -1 : 1;
+      return a.name.localeCompare(b.name);
+    });
+  }, [registeredUsers, onlineUsers, userFilterMode, currentUser.id, nowMs]);
 
   const classes = useMemo(
     () => Array.from(new Set(students.map((s) => s.classId))).sort(),
@@ -250,7 +291,8 @@ export function UserManagement({
           </span>
           <h2 className="text-xl font-bold text-slate-900 mt-1">Manajemen Akun Admin</h2>
           <p className="text-slate-500 text-xs mt-0.5">
-            Login portal dikhususkan untuk akun Admin aktif ({adminCount} admin terdaftar). Semua perubahan akun langsung tersinkron bersama.
+            Login portal dikhususkan untuk akun Admin aktif ({adminCount} admin terdaftar ·{' '}
+            <span className="font-bold text-emerald-700">{onlineUsers.length} sedang login</span>). Semua perubahan akun langsung tersinkron bersama.
           </p>
         </div>
 
@@ -663,10 +705,71 @@ export function UserManagement({
         </div>
       </div>
 
+      {/* Live Currently Logged-In Panel (Super Admin Visibility) */}
+      <div className="bg-emerald-50/70 p-4 rounded-2xl border border-emerald-200 shadow-2xs space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse" />
+            <h3 className="text-xs font-extrabold text-emerald-950 uppercase tracking-wider">
+              Sedang Login Sekarang ({onlineUsers.length} Akun)
+            </h3>
+          </div>
+          <span className="text-[11px] text-emerald-800 font-medium">
+            Tanda titik hijau menandakan akun sedang aktif membuka portal
+          </span>
+        </div>
+
+        <div className="flex flex-wrap gap-2">
+          {onlineUsers.map((ou) => (
+            <div
+              key={`online-${ou.id}`}
+              className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-white border border-emerald-300 shadow-2xs text-xs"
+            >
+              <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 shrink-0" />
+              <span className="font-bold text-emerald-900">{ou.name}</span>
+              <span className="text-[10px] font-semibold uppercase px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800">
+                {ou.role === 'walas'
+                  ? `Walas${ou.assignedClassId ? ` ${ou.assignedClassId}` : ''}`
+                  : ou.role.replace('_', ' ')}
+              </span>
+            </div>
+          ))}
+        </div>
+      </div>
+
       {/* Users Table */}
       <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
-        <div className="p-4 border-b border-slate-100 flex items-center justify-between">
-          <h3 className="font-bold text-slate-800 text-sm">Daftar Akun Terdaftar di Database ({registeredUsers.length})</h3>
+        <div className="p-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="font-bold text-slate-800 text-sm">
+              Daftar Akun Terdaftar di Database ({registeredUsers.length})
+            </h3>
+            <div className="inline-flex bg-slate-100 p-0.5 rounded-lg text-[11px] font-bold">
+              <button
+                type="button"
+                onClick={() => setUserFilterMode('all')}
+                className={`px-2.5 py-1 rounded-md transition cursor-pointer ${
+                  userFilterMode === 'all'
+                    ? 'bg-white text-slate-900 shadow-2xs'
+                    : 'text-slate-500'
+                }`}
+              >
+                Semua ({registeredUsers.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setUserFilterMode('online')}
+                className={`px-2.5 py-1 rounded-md transition cursor-pointer inline-flex items-center gap-1.5 ${
+                  userFilterMode === 'online'
+                    ? 'bg-emerald-700 text-white shadow-2xs'
+                    : 'text-emerald-700'
+                }`}
+              >
+                <span className="w-2 h-2 rounded-full bg-emerald-400" />
+                <span>Sedang Login ({onlineUsers.length})</span>
+              </button>
+            </div>
+          </div>
           <span className="text-xs text-emerald-700 font-semibold flex items-center gap-1">
             <Lock className="w-3.5 h-3.5" />
             Kredensial Terenkripsi SHA-256
@@ -674,8 +777,9 @@ export function UserManagement({
         </div>
 
         <div className="divide-y divide-slate-100">
-          {registeredUsers.map((u) => {
+          {displayedRegisteredUsers.map((u) => {
             const isSelf = u.id === currentUser.id;
+            const isOnline = isUserCurrentlyOnline(u, currentUser.id, nowMs);
             const isRejected = u.approvalStatus === 'rejected';
             const hasAdminAccess = !isRejected && (u.role === 'super_admin' || u.isAdmin === true);
             const userMenuSet = getUserAllowedMenus(u);
@@ -686,19 +790,48 @@ export function UserManagement({
             return (
               <div
                 key={u.id}
-                className="p-4 space-y-3 hover:bg-slate-50 transition"
+                className={`p-4 space-y-3 transition ${
+                  isOnline ? 'bg-emerald-50/25 hover:bg-emerald-50/45' : 'hover:bg-slate-50'
+                }`}
               >
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div className="flex items-center gap-3">
-                    <div className="w-10 h-10 rounded-xl bg-emerald-100 text-emerald-800 flex items-center justify-center font-bold text-sm">
-                      {u.name.charAt(0)}
+                    <div className="relative shrink-0">
+                      <div
+                        className={`w-10 h-10 rounded-xl flex items-center justify-center font-bold text-sm ${
+                          isOnline
+                            ? 'bg-emerald-600 text-white ring-2 ring-emerald-200'
+                            : 'bg-emerald-100 text-emerald-800'
+                        }`}
+                      >
+                        {u.name.charAt(0)}
+                      </div>
+                      {isOnline && (
+                        <span
+                          title="Sedang Login"
+                          className="absolute -bottom-0.5 -right-0.5 w-3.5 h-3.5 rounded-full bg-emerald-500 border-2 border-white shadow-xs"
+                        />
+                      )}
                     </div>
                     <div>
                       <div className="flex flex-wrap items-center gap-2">
-                        <h4 className="font-bold text-slate-900 text-sm">{u.name}</h4>
-                        {isSelf && (
-                          <span className="text-[10px] font-bold bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded-full">
-                            Sedang Aktif
+                        <h4
+                          className={`font-bold text-sm inline-flex items-center gap-1.5 ${
+                            isOnline ? 'text-emerald-900' : 'text-slate-900'
+                          }`}
+                        >
+                          {isOnline && (
+                            <span
+                              title="Sedang Login"
+                              className="inline-block w-2.5 h-2.5 rounded-full bg-emerald-500 ring-2 ring-emerald-200 shrink-0"
+                            />
+                          )}
+                          <span>{u.name}</span>
+                        </h4>
+                        {isOnline && (
+                          <span className="inline-flex items-center gap-1 text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-300 px-2 py-0.5 rounded-full">
+                            <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                            <span>{isSelf ? 'Sedang Login (Anda)' : 'Sedang Login'}</span>
                           </span>
                         )}
                         <span
@@ -719,6 +852,13 @@ export function UserManagement({
                       </div>
                       <p className="text-xs text-slate-400 font-mono">
                         @{u.username} • {u.email || 'tanpa email'}
+                        {u.lastLoginAt &&
+                          ` • Login terakhir ${new Date(u.lastLoginAt).toLocaleString('id-ID', {
+                            day: 'numeric',
+                            month: 'short',
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          })}`}
                       </p>
                       {u.role !== 'super_admin' && (
                         <p className="text-[11px] text-emerald-800 mt-1">

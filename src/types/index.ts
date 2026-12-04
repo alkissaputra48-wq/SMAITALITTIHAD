@@ -14,6 +14,9 @@ export interface User {
   avatar?: string;
   createdAt?: string;
   lastLoginAt?: string;
+  isOnline?: boolean;
+  lastSeenAt?: string;
+  activeSessionId?: string;
 }
 
 export interface StudentOrganization {

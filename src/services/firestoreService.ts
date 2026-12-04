@@ -558,6 +558,30 @@ export const FirestoreService = {
   },
 
   /**
+   * Update user online presence fields atomically without overwriting permissions/password
+   */
+  async updateUserPresence(
+    userId: string,
+    presence: {
+      isOnline: boolean;
+      lastSeenAt: string;
+      lastLoginAt?: string;
+      activeSessionId?: string;
+    }
+  ): Promise<void> {
+    const docId = toUserDocId(userId);
+    try {
+      await setDoc(
+        doc(db, COLLECTIONS.SETTINGS, docId),
+        stripUndefined({ ...presence, _kind: 'user' }),
+        { merge: true }
+      );
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, `${COLLECTIONS.SETTINGS}/${docId}`);
+    }
+  },
+
+  /**
    * Delete user account
    */
   async deleteUser(userId: string): Promise<void> {
