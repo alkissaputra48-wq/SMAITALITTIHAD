@@ -18,6 +18,7 @@ import {
   PanelLeftClose,
   Award,
   GraduationCap,
+  Megaphone,
 } from 'lucide-react';
 
 interface SidebarProps {
@@ -30,6 +31,7 @@ interface SidebarProps {
   onToggleDesktop: () => void;
   totalAlpaToday: number;
   pendingUsersCount?: number;
+  pinnedAnnouncementsCount?: number;
   isDriveConnected?: boolean;
 }
 
@@ -43,6 +45,7 @@ export function Sidebar({
   onToggleDesktop,
   totalAlpaToday,
   pendingUsersCount = 0,
+  pinnedAnnouncementsCount = 0,
   isDriveConnected = false,
 }: SidebarProps) {
   const isSuperAdmin = currentUser.role === 'super_admin';
@@ -98,6 +101,13 @@ export function Sidebar({
       label: 'Rekap Bulanan (PDF/XLS)',
       icon: <FileSpreadsheet className="w-4 h-4 text-amber-500" />,
       badge: undefined,
+      superAdminOnly: false,
+    },
+    {
+      id: 'pengumuman',
+      label: 'Pengumuman & Catatan',
+      icon: <Megaphone className="w-4 h-4 text-amber-400" />,
+      badge: pinnedAnnouncementsCount > 0 ? `${pinnedAnnouncementsCount} Pin` : undefined,
       superAdminOnly: false,
     },
     {

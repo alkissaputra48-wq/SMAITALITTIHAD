@@ -13,6 +13,7 @@ import {
   ExternalLink,
   Edit2,
   Check,
+  Layers,
 } from 'lucide-react';
 
 interface ParentNotificationCenterProps {
@@ -35,6 +36,7 @@ export function ParentNotificationCenter({
   const todayStr = getLocalDateStr();
 
   const [filterType, setFilterType] = useState<string>('all');
+  const [selectedClass, setSelectedClass] = useState<string>('all');
   const [editingTemplate, setEditingTemplate] = useState<boolean>(false);
   const [templateAlpa, setTemplateAlpa] = useState<string>(
     `Assalamu'alaikum Wr. Wb. Yth. Bapak/Ibu Wali dari {nama_siswa} (Kelas {kelas}). Kami informasikan dari pihak Sekolah SMA IT AL ITTIHAD bahwa hari ini ({tanggal}) ananda tercatat TIDAK HADIR (ALPA) pada sesi {sesi}. Mohon konfirmasinya melalui pesan ini. Jazakumullahu khairan katsiran.`
@@ -43,15 +45,39 @@ export function ParentNotificationCenter({
     `Assalamu'alaikum Wr. Wb. Yth. Bapak/Ibu Wali dari {nama_siswa} (Kelas {kelas}). Ananda telah tiba dan melakukan presensi pada sesi {sesi} SMA IT AL ITTIHAD pukul {jam_scan} WIB dengan status TERLAMBAT ({keterangan}). Mohon motivasi dan kerjasamanya. Terima kasih.`
   );
 
+  const availableClasses = useMemo(() => {
+    const classSet = new Set<string>();
+    students.forEach((s) => {
+      if (s.status === 'aktif' && s.classId) classSet.add(s.classId);
+    });
+    records.forEach((r) => {
+      if (r.date === todayStr && r.status !== 'hadir' && r.classId) {
+        classSet.add(r.classId);
+      }
+    });
+    return Array.from(classSet).sort();
+  }, [students, records, todayStr]);
+
+  const countByClass = useMemo(() => {
+    const counts = new Map<string, number>();
+    records.forEach((r) => {
+      if (r.date === todayStr && r.status !== 'hadir') {
+        counts.set(r.classId, (counts.get(r.classId) || 0) + 1);
+      }
+    });
+    return counts;
+  }, [records, todayStr]);
+
   // Today's records needing parent notification: Alpa, Terlambat, Sakit, Izin
   const needNotificationRecords = useMemo(() => {
-    return records.filter(r => {
+    return records.filter((r) => {
       const isToday = r.date === todayStr;
       const isNotPresent = r.status !== 'hadir';
       const matchType = filterType === 'all' || r.status === filterType;
-      return isToday && isNotPresent && matchType;
+      const matchClass = selectedClass === 'all' || r.classId === selectedClass;
+      return isToday && isNotPresent && matchType && matchClass;
     });
-  }, [records, todayStr, filterType]);
+  }, [records, todayStr, filterType, selectedClass]);
 
   const handleOpenWhatsApp = (record: AttendanceRecord) => {
     const student = students.find(s => s.id === record.studentId);
@@ -157,37 +183,66 @@ export function ParentNotificationCenter({
         </div>
       )}
 
-      {/* Filter Tabs */}
-      <div className="flex items-center gap-2 overflow-x-auto pb-1">
-        {[
-          { key: 'all', label: 'Semua Antrean Hari Ini' },
-          { key: 'alpa', label: 'Alpa (Tanpa Keterangan)' },
-          { key: 'terlambat', label: 'Terlambat Masuk' },
-          { key: 'sakit', label: 'Sakit' },
-          { key: 'izin', label: 'Izin' },
-        ].map(t => (
-          <button
-            key={t.key}
-            onClick={() => setFilterType(t.key)}
-            className={`px-3.5 py-1.5 rounded-xl text-xs font-bold transition whitespace-nowrap ${
-              filterType === t.key
-                ? 'bg-emerald-700 text-white shadow-sm'
-                : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
-            }`}
+      {/* Filter Tabs & Class Selector */}
+      <div className="bg-white p-3.5 rounded-2xl border border-slate-200/80 shadow-xs flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+        <div className="flex items-center gap-2 overflow-x-auto pb-1 lg:pb-0">
+          {[
+            { key: 'all', label: 'Semua Antrean Hari Ini' },
+            { key: 'alpa', label: 'Alpa (Tanpa Keterangan)' },
+            { key: 'terlambat', label: 'Terlambat Masuk' },
+            { key: 'sakit', label: 'Sakit' },
+            { key: 'izin', label: 'Izin' },
+          ].map(t => (
+            <button
+              key={t.key}
+              type="button"
+              onClick={() => setFilterType(t.key)}
+              className={`px-3.5 py-1.5 rounded-xl text-xs font-bold transition whitespace-nowrap cursor-pointer ${
+                filterType === t.key
+                  ? 'bg-emerald-700 text-white shadow-sm'
+                  : 'bg-slate-50 text-slate-600 hover:bg-slate-100 border border-slate-200'
+              }`}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0">
+          <label
+            htmlFor="notif-class-filter"
+            className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-600 whitespace-nowrap"
           >
-            {t.label}
-          </button>
-        ))}
+            <Layers className="w-3.5 h-3.5 text-emerald-700" />
+            <span>Pilih Kelas:</span>
+          </label>
+          <select
+            id="notif-class-filter"
+            value={selectedClass}
+            onChange={(e) => setSelectedClass(e.target.value)}
+            className="px-3 py-1.5 bg-emerald-50 border border-emerald-200 rounded-xl text-xs font-bold text-emerald-950 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+          >
+            <option value="all">Semua Kelas</option>
+            {availableClasses.map((cls) => {
+              const cnt = countByClass.get(cls) || 0;
+              return (
+                <option key={cls} value={cls}>
+                  Kelas {cls}{cnt > 0 ? ` (${cnt})` : ''}
+                </option>
+              );
+            })}
+          </select>
+        </div>
       </div>
 
       {/* Queue List */}
       <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
-        <div className="p-4 border-b border-slate-100 flex items-center justify-between">
+        <div className="p-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
           <span className="font-bold text-slate-800 text-sm">
-            Daftar Siswa Butuh Notifikasi ({needNotificationRecords.length} Siswa)
+            Daftar Siswa Butuh Notifikasi{selectedClass !== 'all' ? ` · Kelas ${selectedClass}` : ''} ({needNotificationRecords.length} Siswa)
           </span>
           <span className="text-xs text-slate-500">
-            Terikirim: {needNotificationRecords.filter(r => r.notifiedParent).length} | Menunggu: {needNotificationRecords.filter(r => !r.notifiedParent).length}
+            Terkirim: {needNotificationRecords.filter(r => r.notifiedParent).length} | Menunggu: {needNotificationRecords.filter(r => !r.notifiedParent).length}
           </span>
         </div>
 

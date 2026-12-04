@@ -19,6 +19,7 @@ import {
   User,
   SharedUploadBatch,
   StudentOrganization,
+  SharedAnnouncement,
 } from '../types';
 import {
   STUDENTS_XII_1,
@@ -37,6 +38,7 @@ const COLLECTIONS = {
 const USER_DOC_PREFIX = 'usr-';
 const UPLOAD_DOC_PREFIX = 'upl-';
 const ORG_DOC_PREFIX = 'org-';
+const ANN_DOC_PREFIX = 'ann-';
 
 function toUserDocId(userId: string): string {
   return userId.startsWith(USER_DOC_PREFIX) ? userId : `${USER_DOC_PREFIX}${userId}`;
@@ -48,6 +50,10 @@ function toUploadDocId(uploadId: string): string {
 
 function toOrgDocId(orgId: string): string {
   return orgId.startsWith(ORG_DOC_PREFIX) ? orgId : `${ORG_DOC_PREFIX}${orgId}`;
+}
+
+function toAnnouncementDocId(annId: string): string {
+  return annId.startsWith(ANN_DOC_PREFIX) ? annId : `${ANN_DOC_PREFIX}${annId}`;
 }
 
 function stripUndefined<T>(obj: T): T {
@@ -298,6 +304,35 @@ export const FirestoreService = {
         });
         orgs.sort((a, b) => a.name.localeCompare(b.name));
         callback(orgs);
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.LIST, COLLECTIONS.SETTINGS);
+      }
+    );
+  },
+
+  /**
+   * Real-time listener for shared announcements & notes (stored in settings/ann-*)
+   */
+  subscribeAnnouncements(callback: (items: SharedAnnouncement[]) => void): () => void {
+    const colRef = collection(db, COLLECTIONS.SETTINGS);
+    return onSnapshot(
+      colRef,
+      (snapshot) => {
+        const items: SharedAnnouncement[] = [];
+        snapshot.forEach((d) => {
+          if (d.id.startsWith(ANN_DOC_PREFIX)) {
+            const raw = d.data() as SharedAnnouncement & { _kind?: string };
+            const { _kind, ...annObj } = raw;
+            void _kind;
+            items.push(annObj);
+          }
+        });
+        items.sort((a, b) => {
+          if (a.isPinned !== b.isPinned) return a.isPinned ? -1 : 1;
+          return (b.createdAt || '').localeCompare(a.createdAt || '');
+        });
+        callback(items);
       },
       (error) => {
         handleFirestoreError(error, OperationType.LIST, COLLECTIONS.SETTINGS);
@@ -582,6 +617,33 @@ export const FirestoreService = {
    */
   async deleteOrganization(orgId: string): Promise<void> {
     const docId = toOrgDocId(orgId);
+    try {
+      await deleteDoc(doc(db, COLLECTIONS.SETTINGS, docId));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, `${COLLECTIONS.SETTINGS}/${docId}`);
+    }
+  },
+
+  /**
+   * Save or update shared announcement / note
+   */
+  async saveAnnouncement(announcement: SharedAnnouncement): Promise<void> {
+    const docId = toAnnouncementDocId(announcement.id);
+    try {
+      await setDoc(
+        doc(db, COLLECTIONS.SETTINGS, docId),
+        stripUndefined({ ...announcement, _kind: 'announcement' })
+      );
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, `${COLLECTIONS.SETTINGS}/${docId}`);
+    }
+  },
+
+  /**
+   * Delete shared announcement / note
+   */
+  async deleteAnnouncement(annId: string): Promise<void> {
+    const docId = toAnnouncementDocId(annId);
     try {
       await deleteDoc(doc(db, COLLECTIONS.SETTINGS, docId));
     } catch (error) {

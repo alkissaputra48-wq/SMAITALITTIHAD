@@ -16,6 +16,7 @@ import {
   LetterheadConfig,
   SharedUploadBatch,
   StudentOrganization,
+  SharedAnnouncement,
 } from './types';
 import { StorageService } from './services/storage';
 import { ApiSyncService } from './services/apiSyncService';
@@ -50,6 +51,7 @@ import { DatabaseManagerView } from './components/Database/DatabaseManagerView';
 import { AbsentInputView } from './components/Attendance/AbsentInputView';
 import { OrganizationAttendanceView } from './components/Organization/OrganizationAttendanceView';
 import { WalasView } from './components/Walas/WalasView';
+import { AnnouncementsView } from './components/Announcements/AnnouncementsView';
 
 const DEFAULT_ORGANIZATIONS: StudentOrganization[] = [
   {
@@ -69,6 +71,7 @@ export default function App() {
   const [categories, setCategories] = useState<AttendanceCategory[]>(() => StorageService.getCategories());
   const [attendanceRecords, setAttendanceRecords] = useState<AttendanceRecord[]>(() => StorageService.getAttendance());
   const [uploads, setUploads] = useState<SharedUploadBatch[]>([]);
+  const [announcements, setAnnouncements] = useState<SharedAnnouncement[]>([]);
   const [organizations, setOrganizations] = useState<StudentOrganization[]>(DEFAULT_ORGANIZATIONS);
   const [apiConfig, setApiConfig] = useState<ApiSyncConfig>(() => StorageService.getApiConfig());
   const [syncLogs, setSyncLogs] = useState<SyncLog[]>(() => StorageService.getSyncLogs());
@@ -218,6 +221,10 @@ export default function App() {
       }
     });
 
+    const unsubAnnouncements = FirestoreService.subscribeAnnouncements((remoteAnnouncements) => {
+      setAnnouncements(remoteAnnouncements);
+    });
+
     const unsubLetterhead = FirestoreService.subscribeLetterhead((remoteLetterhead) => {
       if (remoteLetterhead && remoteLetterhead.schoolName) {
         setLetterhead(remoteLetterhead);
@@ -232,6 +239,7 @@ export default function App() {
       unsubCategories();
       unsubUploads();
       unsubOrganizations();
+      unsubAnnouncements();
       unsubLetterhead();
     };
   }, []);
@@ -587,6 +595,24 @@ export default function App() {
     await FirestoreService.deleteOrganization(orgId).catch(console.warn);
   }, []);
 
+  // Shared Announcement / Note Handlers
+  const handleSaveAnnouncement = useCallback(async (item: SharedAnnouncement) => {
+    setAnnouncements((prev) => {
+      const exists = prev.some((a) => a.id === item.id);
+      const next = exists ? prev.map((a) => (a.id === item.id ? item : a)) : [item, ...prev];
+      return [...next].sort((a, b) => {
+        if (a.isPinned !== b.isPinned) return a.isPinned ? -1 : 1;
+        return (b.createdAt || '').localeCompare(a.createdAt || '');
+      });
+    });
+    await FirestoreService.saveAnnouncement(item).catch(console.warn);
+  }, []);
+
+  const handleDeleteAnnouncement = useCallback(async (annId: string) => {
+    setAnnouncements((prev) => prev.filter((a) => a.id !== annId));
+    await FirestoreService.deleteAnnouncement(annId).catch(console.warn);
+  }, []);
+
   // Category Handlers
   const handleAddCategory = useCallback((cat: Omit<AttendanceCategory, 'id'>) => {
     const newCat: AttendanceCategory = {
@@ -763,6 +789,7 @@ export default function App() {
           onToggleDesktop={() => setIsDesktopSidebarOpen((prev) => !prev)}
           totalAlpaToday={totalAlpaToday}
           pendingUsersCount={pendingUsersCount}
+          pinnedAnnouncementsCount={announcements.filter((a) => a.isPinned).length}
           isDriveConnected={Boolean(driveAccessToken)}
         />
 
@@ -777,6 +804,7 @@ export default function App() {
               students={students}
               categories={categories}
               attendanceRecords={attendanceRecords}
+              announcements={announcements}
               currentUser={currentUser}
               onNavigate={(tab) => setCurrentTab(tab)}
               onQuickScan={() => setCurrentTab('scanner')}
@@ -887,6 +915,16 @@ export default function App() {
               onOpenDriveTab={() => canAccessTab('drive') && setCurrentTab('drive')}
               userRole={currentUser.role}
               lockedClassId={currentUser.role === 'walas' ? currentUser.assignedClassId : undefined}
+            />
+          )}
+
+          {effectiveTab === 'pengumuman' && canAccessTab('pengumuman') && (
+            <AnnouncementsView
+              announcements={announcements}
+              currentUser={currentUser}
+              availableClasses={availableClasses}
+              onSaveAnnouncement={handleSaveAnnouncement}
+              onDeleteAnnouncement={handleDeleteAnnouncement}
             />
           )}
 

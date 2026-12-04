@@ -63,6 +63,11 @@ export const TOGGLEABLE_ADMIN_MENUS: AdminMenuOption[] = [
     description: 'Lihat & kelola jadwal sesi presensi.',
   },
   {
+    id: 'pengumuman',
+    label: 'Pengumuman & Catatan Bersama',
+    description: 'Buat, sematkan, dan pantau pengumuman serta catatan piket bersama.',
+  },
+  {
     id: 'database',
     label: 'Database & Upload Bersama',
     description: 'Akses upload bersama & cadangan Excel.',

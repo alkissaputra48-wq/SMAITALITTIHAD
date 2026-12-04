@@ -90,6 +90,25 @@ export interface SharedUploadBatch {
   summaryPreview?: string;
 }
 
+export type AnnouncementPriority = 'normal' | 'penting' | 'mendesak';
+
+export type AnnouncementCategory = 'pengumuman' | 'catatan_piket' | 'evaluasi' | 'jadwal';
+
+export interface SharedAnnouncement {
+  id: string;
+  title: string;
+  content: string;
+  category: AnnouncementCategory;
+  priority: AnnouncementPriority;
+  targetClassId?: string;
+  isPinned: boolean;
+  authorUsername: string;
+  authorName: string;
+  authorRole: UserRole;
+  createdAt: string;
+  updatedAt?: string;
+}
+
 export interface NotificationLog {
   id: string;
   studentId: string;

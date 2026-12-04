@@ -1,5 +1,11 @@
 import { useState, useMemo, useEffect } from 'react';
-import { AttendanceCategory, AttendanceRecord, Student, User } from '../../types';
+import {
+  AttendanceCategory,
+  AttendanceRecord,
+  SharedAnnouncement,
+  Student,
+  User,
+} from '../../types';
 import { getLocalDateStr } from '../../utils/dateUtils';
 import { getUserAllowedMenus } from '../../utils/permissions';
 import { StatCard } from './StatCard';
@@ -20,12 +26,15 @@ import {
   Hourglass,
   CheckSquare,
   GraduationCap,
+  Megaphone,
+  Pin,
 } from 'lucide-react';
 
 interface DashboardViewProps {
   students: Student[];
   categories: AttendanceCategory[];
   attendanceRecords: AttendanceRecord[];
+  announcements?: SharedAnnouncement[];
   currentUser: User;
   onNavigate: (tab: string) => void;
   onQuickScan: () => void;
@@ -45,6 +54,7 @@ export function DashboardView({
   students,
   categories,
   attendanceRecords,
+  announcements = [],
   currentUser,
   onNavigate,
   onQuickScan,
@@ -214,6 +224,18 @@ export function DashboardView({
     [activeStudents]
   );
 
+  const pinnedAnnouncements = useMemo(() => {
+    return announcements
+      .filter((a) => {
+        if (!a.isPinned) return false;
+        if (walasClassId && a.targetClassId && a.targetClassId !== 'all' && a.targetClassId !== walasClassId) {
+          return false;
+        }
+        return true;
+      })
+      .slice(0, 2);
+  }, [announcements, walasClassId]);
+
   return (
     <div className="space-y-6">
       {/* Top Welcome & Quick Actions Bar */}
@@ -308,6 +330,48 @@ export function DashboardView({
           </div>
         </div>
       </div>
+
+      {/* Pinned Shared Announcements Strip (shown when at least one announcement is pinned) */}
+      {pinnedAnnouncements.length > 0 && (
+        <div className="bg-amber-50/80 border border-amber-200 rounded-2xl p-4 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs font-extrabold text-amber-950 uppercase tracking-wider">
+              <Megaphone className="w-4 h-4 text-amber-700" />
+              <span>Pengumuman &amp; Catatan Disematkan</span>
+            </div>
+            {allowedMenus.has('pengumuman') && (
+              <button
+                type="button"
+                onClick={() => onNavigate('pengumuman')}
+                className="text-xs font-bold text-emerald-800 hover:underline cursor-pointer"
+              >
+                Buka Semua Pengumuman →
+              </button>
+            )}
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+            {pinnedAnnouncements.map((ann) => (
+              <div
+                key={ann.id}
+                className="bg-white p-3 rounded-xl border border-amber-200/90 space-y-1"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-bold text-slate-900 text-xs flex items-center gap-1.5">
+                    <Pin className="w-3 h-3 text-emerald-700 shrink-0" />
+                    <span>{ann.title}</span>
+                  </span>
+                  <span className="text-[10px] font-semibold text-slate-500 shrink-0">
+                    {ann.authorName}
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-700 line-clamp-2 whitespace-pre-line">
+                  {ann.content}
+                </p>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Per-Session Mandatory Monitoring Selector & Date Filter */}
       <div className="bg-white p-4 rounded-2xl border border-slate-200/80 shadow-sm space-y-3">
