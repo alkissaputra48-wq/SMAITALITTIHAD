@@ -1,6 +1,7 @@
 import * as XLSX from 'xlsx';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
+import QRCode from 'qrcode';
 import { AttendanceRecord, Student, LetterheadConfig, ExportCustomOptions } from '../types';
 
 export const ExportService = {
@@ -661,5 +662,184 @@ export const ExportService = {
     doc.text(letterhead?.headmasterNip || 'NIP. 19880530 201101 1 008', 130, finalY + 30);
 
     doc.save(`Transkrip_Presensi_${student.name.replace(/\s+/g, '_')}_${academicYear}.pdf`);
+  },
+
+  /**
+   * Export neat, cut-ready Student QR ID Cards onto A4 Portrait PDF (2 columns x 4 rows = 8 cards/page)
+   */
+  async exportStudentCardsPdf(
+    students: Student[],
+    letterhead?: LetterheadConfig,
+    fileName?: string
+  ): Promise<void> {
+    if (students.length === 0) return;
+
+    const doc = new jsPDF({
+      orientation: 'portrait',
+      unit: 'mm',
+      format: 'a4',
+    });
+
+    const schoolName = (letterhead?.schoolName || 'SMA IT AL ITTIHAD').toUpperCase();
+    const motto = letterhead?.motto || 'Alquran Akhlak Prestasi';
+
+    // A4 portrait = 210mm x 297mm
+    // 2 cols x 4 rows => width: 12 + 89 + 8 + 89 + 12 = 210mm; height: 11 + 4*64 + 3*5 + 11 = 293mm
+    const marginX = 12;
+    const marginY = 11;
+    const cardW = 89;
+    const cardH = 64;
+    const gapX = 8;
+    const gapY = 5;
+    const cardsPerPage = 8;
+    const totalPages = Math.ceil(students.length / cardsPerPage);
+
+    const qrUrls = await Promise.all(
+      students.map((s) =>
+        QRCode.toDataURL(s.qrCodeData || `SMAIT-${s.nis}-${s.nisn}`, {
+          width: 320,
+          margin: 1,
+          errorCorrectionLevel: 'H',
+          color: { dark: '#064e3b', light: '#ffffff' },
+        })
+      )
+    );
+
+    const drawPageFooter = (pageNum: number) => {
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(7.5);
+      doc.setTextColor(100, 116, 139);
+      doc.text(
+        `${schoolName} — Kartu Presensi QR Digital (Cetak ukuran 100% pada kertas A4) • Halaman ${pageNum} / ${totalPages}`,
+        105,
+        292.5,
+        { align: 'center' }
+      );
+    };
+
+    students.forEach((student, idx) => {
+      const pageIndex = Math.floor(idx / cardsPerPage);
+      const posOnPage = idx % cardsPerPage;
+
+      if (idx > 0 && posOnPage === 0) {
+        doc.addPage();
+      }
+
+      if (posOnPage === 0) {
+        drawPageFooter(pageIndex + 1);
+      }
+
+      const col = posOnPage % 2;
+      const row = Math.floor(posOnPage / 2);
+      const x = marginX + col * (cardW + gapX);
+      const y = marginY + row * (cardH + gapY);
+
+      // Subtle dashed cut guide outside card edge
+      doc.setDrawColor(148, 163, 184);
+      doc.setLineWidth(0.2);
+      doc.setLineDashPattern([1.5, 1.5], 0);
+      doc.rect(x - 1, y - 1, cardW + 2, cardH + 2);
+      doc.setLineDashPattern([], 0);
+
+      // Card main container
+      doc.setFillColor(255, 255, 255);
+      doc.setDrawColor(6, 95, 70);
+      doc.setLineWidth(0.5);
+      doc.roundedRect(x, y, cardW, cardH, 2.5, 2.5, 'FD');
+
+      // Top Emerald Header Band
+      doc.setFillColor(6, 95, 70);
+      doc.roundedRect(x, y, cardW, 13, 2.5, 2.5, 'F');
+      // Square off bottom corners of header band
+      doc.rect(x, y + 9, cardW, 4, 'F');
+
+      // Thin Amber accent strip below header
+      doc.setFillColor(217, 119, 6);
+      doc.rect(x, y + 13, cardW, 1.1, 'F');
+
+      // School Header Text
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8.8);
+      doc.setTextColor(255, 255, 255);
+      doc.text(schoolName, x + cardW / 2, y + 5.8, { align: 'center' });
+
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(6.4);
+      doc.setTextColor(253, 230, 138);
+      doc.text('KARTU TANDA SISWA & PRESENSI DIGITAL', x + cardW / 2, y + 10.2, { align: 'center' });
+
+      // QR Code Frame (left column)
+      const qrBoxX = x + 4.5;
+      const qrBoxY = y + 17.5;
+      const qrSize = 29;
+      doc.setFillColor(248, 250, 252);
+      doc.setDrawColor(203, 213, 225);
+      doc.setLineWidth(0.3);
+      doc.roundedRect(qrBoxX, qrBoxY, qrSize + 2, qrSize + 2, 1.5, 1.5, 'FD');
+      doc.addImage(qrUrls[idx], 'PNG', qrBoxX + 1, qrBoxY + 1, qrSize, qrSize);
+
+      // QR payload code under QR box
+      doc.setFont('courier', 'bold');
+      doc.setFontSize(6.2);
+      doc.setTextColor(6, 78, 59);
+      doc.text(student.nis, qrBoxX + (qrSize + 2) / 2, qrBoxY + qrSize + 5.2, { align: 'center' });
+
+      // Right Column: Class pill + Student Identity
+      const infoX = qrBoxX + qrSize + 5.5;
+      const infoMaxW = cardW - (infoX - x) - 4;
+
+      // Class badge
+      const classLabel = `KELAS ${student.classId}`;
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(7.2);
+      const badgeW = Math.min(infoMaxW, doc.getTextWidth(classLabel) + 6);
+      doc.setFillColor(209, 250, 229);
+      doc.setDrawColor(16, 185, 129);
+      doc.setLineWidth(0.25);
+      doc.roundedRect(infoX, y + 17.5, badgeW, 5.2, 1.2, 1.2, 'FD');
+      doc.setTextColor(6, 95, 70);
+      doc.text(classLabel, infoX + badgeW / 2, y + 21.1, { align: 'center' });
+
+      // Student Full Name (wrapped cleanly up to 2 lines)
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(9.2);
+      doc.setTextColor(15, 23, 42);
+      const nameLines = doc.splitTextToSize(student.name, infoMaxW) as string[];
+      const visibleNameLines = nameLines.slice(0, 2);
+      doc.text(visibleNameLines, infoX, y + 27.5);
+
+      const metaStartY = visibleNameLines.length > 1 ? y + 36.2 : y + 33.2;
+
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(7.3);
+      doc.setTextColor(71, 85, 105);
+      doc.text(`NIS   : ${student.nis}`, infoX, metaStartY);
+      doc.text(`NISN : ${student.nisn || '-'}`, infoX, metaStartY + 4.3);
+      doc.text(`JK     : ${student.gender === 'L' ? 'Laki-laki' : 'Perempuan'}`, infoX, metaStartY + 8.6);
+
+      // Card Bottom Footer Bar
+      const footerY = y + cardH - 7.5;
+      doc.setDrawColor(226, 232, 240);
+      doc.setLineWidth(0.25);
+      doc.line(x + 4, footerY, x + cardW - 4, footerY);
+
+      doc.setFont('helvetica', 'italic');
+      doc.setFontSize(6.5);
+      doc.setTextColor(180, 83, 9);
+      doc.text(`Motto: "${motto}"`, x + 4.5, y + cardH - 3.2);
+
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(6.2);
+      doc.setTextColor(100, 116, 139);
+      doc.text('PEKANBARU - RIAU', x + cardW - 4.5, y + cardH - 3.2, { align: 'right' });
+    });
+
+    const outName =
+      fileName ||
+      (students.length === 1
+        ? `Kartu_QR_${students[0].name.replace(/\s+/g, '_')}_${students[0].nis}_A4.pdf`
+        : `Kartu_QR_Massal_A4_${students.length}_Siswa.pdf`);
+
+    doc.save(outName);
   },
 };

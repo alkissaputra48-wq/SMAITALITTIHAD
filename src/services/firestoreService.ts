@@ -18,6 +18,7 @@ import {
   LetterheadConfig,
   User,
   SharedUploadBatch,
+  StudentOrganization,
 } from '../types';
 import {
   STUDENTS_XII_1,
@@ -35,6 +36,7 @@ const COLLECTIONS = {
 
 const USER_DOC_PREFIX = 'usr-';
 const UPLOAD_DOC_PREFIX = 'upl-';
+const ORG_DOC_PREFIX = 'org-';
 
 function toUserDocId(userId: string): string {
   return userId.startsWith(USER_DOC_PREFIX) ? userId : `${USER_DOC_PREFIX}${userId}`;
@@ -42,6 +44,10 @@ function toUserDocId(userId: string): string {
 
 function toUploadDocId(uploadId: string): string {
   return uploadId.startsWith(UPLOAD_DOC_PREFIX) ? uploadId : `${UPLOAD_DOC_PREFIX}${uploadId}`;
+}
+
+function toOrgDocId(orgId: string): string {
+  return orgId.startsWith(ORG_DOC_PREFIX) ? orgId : `${ORG_DOC_PREFIX}${orgId}`;
 }
 
 function stripUndefined<T>(obj: T): T {
@@ -93,6 +99,21 @@ export const FirestoreService = {
             data: { ...u, _kind: 'user' },
           }))
         );
+      }
+
+      const hasAnyOrg = settingsSnap.docs.some((d) => d.id.startsWith(ORG_DOC_PREFIX));
+      if (!hasAnyOrg) {
+        const defaultOsis: StudentOrganization = {
+          id: 'org-osis',
+          name: 'OSIS',
+          description: 'Organisasi Siswa Intra Sekolah SMA IT AL ITTIHAD',
+          memberStudentIds: [],
+          createdAt: new Date().toISOString().split('T')[0],
+        };
+        await setDoc(doc(db, COLLECTIONS.SETTINGS, 'org-osis'), {
+          ...defaultOsis,
+          _kind: 'organization',
+        });
       }
 
       const systemRef = doc(db, COLLECTIONS.SETTINGS, 'system');
@@ -248,6 +269,35 @@ export const FirestoreService = {
         });
         uploads.sort((a, b) => b.uploadedAt.localeCompare(a.uploadedAt));
         callback(uploads);
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.LIST, COLLECTIONS.SETTINGS);
+      }
+    );
+  },
+
+  /**
+   * Real-time listener for student organizations (OSIS, etc., stored in settings/org-*)
+   */
+  subscribeOrganizations(callback: (orgs: StudentOrganization[]) => void): () => void {
+    const colRef = collection(db, COLLECTIONS.SETTINGS);
+    return onSnapshot(
+      colRef,
+      (snapshot) => {
+        const orgs: StudentOrganization[] = [];
+        snapshot.forEach((d) => {
+          if (d.id.startsWith(ORG_DOC_PREFIX)) {
+            const raw = d.data() as StudentOrganization & { _kind?: string };
+            const { _kind, ...orgObj } = raw;
+            void _kind;
+            orgs.push({
+              ...orgObj,
+              memberStudentIds: Array.isArray(orgObj.memberStudentIds) ? orgObj.memberStudentIds : [],
+            });
+          }
+        });
+        orgs.sort((a, b) => a.name.localeCompare(b.name));
+        callback(orgs);
       },
       (error) => {
         handleFirestoreError(error, OperationType.LIST, COLLECTIONS.SETTINGS);
@@ -509,6 +559,30 @@ export const FirestoreService = {
           await this.deleteAttendanceByIds(upload.targetIds);
         }
       }
+      await deleteDoc(doc(db, COLLECTIONS.SETTINGS, docId));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, `${COLLECTIONS.SETTINGS}/${docId}`);
+    }
+  },
+
+  /**
+   * Save or update student organization (OSIS, etc.)
+   */
+  async saveOrganization(org: StudentOrganization): Promise<void> {
+    const docId = toOrgDocId(org.id);
+    try {
+      await setDoc(doc(db, COLLECTIONS.SETTINGS, docId), stripUndefined({ ...org, _kind: 'organization' }));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, `${COLLECTIONS.SETTINGS}/${docId}`);
+    }
+  },
+
+  /**
+   * Delete student organization
+   */
+  async deleteOrganization(orgId: string): Promise<void> {
+    const docId = toOrgDocId(orgId);
+    try {
       await deleteDoc(doc(db, COLLECTIONS.SETTINGS, docId));
     } catch (error) {
       handleFirestoreError(error, OperationType.DELETE, `${COLLECTIONS.SETTINGS}/${docId}`);

@@ -112,9 +112,9 @@ export function CategoryManager({
                   </div>
 
                   <div className="flex justify-between items-center text-slate-600">
-                    <span>Toleransi Terlambat:</span>
+                    <span>Batas Terlambat:</span>
                     <span className="font-mono font-bold text-amber-600">
-                      {cat.lateToleranceMinutes} Menit
+                      Tanpa Toleransi ({cat.startTime} WIB)
                     </span>
                   </div>
 

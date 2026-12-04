@@ -41,7 +41,9 @@ export function StudentList({
   onDeleteStudent,
   onDeleteStudentsBulk,
   onBulkImport,
+  userRole,
 }: StudentListProps) {
+  const isSuperAdmin = userRole === 'super_admin';
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedClass, setSelectedClass] = useState<string>('all');
   const [selectedGender, setSelectedGender] = useState<string>('all');
@@ -113,6 +115,18 @@ export function StudentList({
     }
   };
 
+  if (!isSuperAdmin) {
+    return (
+      <div className="bg-white p-8 rounded-2xl border border-slate-200 shadow-sm text-center space-y-2">
+        <Users className="w-10 h-10 mx-auto text-slate-300" />
+        <h2 className="text-lg font-bold text-slate-900">Akses Pengelolaan Siswa Dibatasi</h2>
+        <p className="text-xs text-slate-500">
+          Hanya Super Admin yang dapat mengelola nama siswa dan datanya.
+        </p>
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-6">
       {/* Top Header & Action Buttons */}
@@ -123,7 +137,7 @@ export function StudentList({
           </span>
           <h2 className="text-xl font-bold text-slate-900 mt-1">Pengelolaan Data & Kartu Presensi QR</h2>
           <p className="text-slate-500 text-xs mt-0.5">
-            Total {students.length} santri terdaftar & tersinkron cloud. Motto: <b>"{letterhead.motto}"</b>
+            Total {students.length} santri terdaftar & tersinkron cloud.
           </p>
         </div>
 
@@ -409,6 +423,7 @@ export function StudentList({
       {viewingCardStudent && (
         <StudentIdCardModal
           student={viewingCardStudent}
+          letterhead={letterhead}
           onClose={() => setViewingCardStudent(null)}
         />
       )}

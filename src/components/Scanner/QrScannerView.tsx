@@ -247,13 +247,12 @@ export function QrScannerView({
 
       const [startH, startM] = activeCategory.startTime.split(':').map(Number);
       const scheduledStartMin = startH * 60 + startM;
-      const toleranceMin = scheduledStartMin + (activeCategory.lateToleranceMinutes || 15);
       const currentMin = now.getHours() * 60 + now.getMinutes();
 
       let status: AttendanceRecord['status'] = 'hadir';
       let notes: string | undefined = undefined;
 
-      if (currentMin > toleranceMin) {
+      if (currentMin > scheduledStartMin) {
         status = 'terlambat';
         const lateDiff = currentMin - scheduledStartMin;
         notes = `Terlambat ${lateDiff} menit setelah jadwal (${activeCategory.startTime})`;
@@ -1002,7 +1001,7 @@ export function QrScannerView({
                   Sesi Wajib Terpilih
                 </span>
                 <span className="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-emerald-600/60 border border-emerald-500">
-                  Toleransi: {activeCategory.lateToleranceMinutes} Menit
+                  Tanpa Toleransi
                 </span>
               </div>
 
@@ -1021,13 +1020,7 @@ export function QrScannerView({
                 <div className="p-2.5 bg-white/10 rounded-xl border border-white/10">
                   <span className="text-[10px] uppercase text-emerald-300 font-medium">Batas Terlambat</span>
                   <p className="text-base font-black font-mono tabular-nums text-amber-300 mt-0.5">
-                    {(() => {
-                      const [h, m] = activeCategory.startTime.split(':').map(Number);
-                      const totalM = h * 60 + m + activeCategory.lateToleranceMinutes;
-                      const endH = Math.floor(totalM / 60);
-                      const endM = totalM % 60;
-                      return `${String(endH).padStart(2, '0')}:${String(endM).padStart(2, '0')} WIB`;
-                    })()}
+                    {activeCategory.startTime} WIB
                   </p>
                 </div>
               </div>

@@ -28,6 +28,8 @@ interface MonthlyRecapMatrixProps {
   onUpdateLetterhead: (letterhead: LetterheadConfig) => void;
   driveAccessToken?: string | null;
   onOpenDriveTab?: () => void;
+  userRole?: string;
+  lockedClassId?: string;
 }
 
 export function MonthlyRecapMatrix({
@@ -38,12 +40,17 @@ export function MonthlyRecapMatrix({
   onUpdateLetterhead,
   driveAccessToken,
   onOpenDriveTab,
+  userRole = 'super_admin',
+  lockedClassId,
 }: MonthlyRecapMatrixProps) {
+  const isSuperAdmin = userRole === 'super_admin';
   const now = new Date();
   const [selectedYear, setSelectedYear] = useState<number>(now.getFullYear());
   const [selectedMonth, setSelectedMonth] = useState<number>(now.getMonth() + 1);
-  const [selectedClass, setSelectedClass] = useState<string>('all');
+  const [selectedClass, setSelectedClass] = useState<string>(lockedClassId || 'all');
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
+
+  const effectiveClass = lockedClassId || selectedClass;
 
   // Modal & Drive upload states
   const [isLetterheadModalOpen, setIsLetterheadModalOpen] = useState(false);
@@ -82,10 +89,10 @@ export function MonthlyRecapMatrix({
   }, [students]);
 
   const filteredStudents = useMemo(() => {
-    return selectedClass === 'all'
+    return effectiveClass === 'all'
       ? students
-      : students.filter(s => s.classId === selectedClass);
-  }, [students, selectedClass]);
+      : students.filter(s => s.classId === effectiveClass);
+  }, [students, effectiveClass]);
 
   // Pre-calculate monthly matrix and statistics
   const { studentStats, overallAverage, perfectAttendanceCount, needAttentionCount } = useMemo(() => {
@@ -160,11 +167,11 @@ export function MonthlyRecapMatrix({
 
   const handleExportExcel = () => {
     ExportService.exportMonthlyMatrixToExcel(
-      students,
+      lockedClassId ? filteredStudents : students,
       records,
       selectedYear,
       selectedMonth,
-      selectedClass,
+      effectiveClass,
       selectedCategory === 'all' ? 'Semua Sesi' : categories.find(c => c.id === selectedCategory)?.name,
       letterhead
     );
@@ -172,11 +179,11 @@ export function MonthlyRecapMatrix({
 
   const handleExportPdf = () => {
     ExportService.exportMonthlyRecapPdf(
-      students,
+      lockedClassId ? filteredStudents : students,
       records,
       selectedYear,
       selectedMonth,
-      selectedClass === 'all' ? 'Semua Kelas' : selectedClass,
+      effectiveClass === 'all' ? 'Semua Kelas' : effectiveClass,
       selectedCategory === 'all' ? 'Semua Sesi' : categories.find(c => c.id === selectedCategory)?.name,
       letterhead,
       exportOptions
@@ -193,11 +200,11 @@ export function MonthlyRecapMatrix({
     try {
       const folder = await GoogleDriveService.ensureSchoolFolder(driveAccessToken);
       const { blob, fileName } = ExportService.createMonthlyRecapPdfBlob(
-        students,
+        lockedClassId ? filteredStudents : students,
         records,
         selectedYear,
         selectedMonth,
-        selectedClass === 'all' ? 'Semua Kelas' : selectedClass,
+        effectiveClass === 'all' ? 'Semua Kelas' : effectiveClass,
         selectedCategory === 'all' ? 'Semua Sesi' : categories.find(c => c.id === selectedCategory)?.name,
         letterhead,
         exportOptions
@@ -227,21 +234,20 @@ export function MonthlyRecapMatrix({
             Laporan Otomatis {letterhead.schoolName}
           </span>
           <h2 className="text-xl font-bold text-slate-900 mt-1">Matriks & Rekapitulasi Kehadiran</h2>
-          <p className="text-slate-500 text-xs mt-0.5">
-            Motto: <b>"{letterhead.motto}"</b> • Format resmi tanggal 1 s/d {daysInMonth} siap diekspor ke PDF & Excel.
-          </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {/* Edit Kop & Logo Button */}
-          <button
-            onClick={() => setIsLetterheadModalOpen(true)}
-            className="flex items-center gap-1.5 px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold text-xs rounded-xl transition cursor-pointer"
-            title="Edit Kop Surat, Logo & Kolom Export"
-          >
-            <Settings2 className="w-4 h-4 text-emerald-700" />
-            <span>Edit Kop & Kolom Export</span>
-          </button>
+          {/* Edit Kop & Logo Button (Super Admin only) */}
+          {isSuperAdmin && (
+            <button
+              onClick={() => setIsLetterheadModalOpen(true)}
+              className="flex items-center gap-1.5 px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold text-xs rounded-xl transition cursor-pointer"
+              title="Edit Kop Surat, Logo & Kolom Export"
+            >
+              <Settings2 className="w-4 h-4 text-emerald-700" />
+              <span>Edit Kop & Kolom Export</span>
+            </button>
+          )}
 
           <button
             onClick={handleExportExcel}
@@ -259,19 +265,21 @@ export function MonthlyRecapMatrix({
             <span>Export PDF Kop Resmi</span>
           </button>
 
-          <button
-            onClick={handleSavePdfToDrive}
-            disabled={isSavingDrive}
-            className="flex items-center gap-1.5 px-3.5 py-2 bg-blue-50 hover:bg-blue-100 text-blue-800 border border-blue-200 font-bold text-xs rounded-xl transition cursor-pointer disabled:opacity-50"
-            title={
-              driveAccessToken
-                ? 'Simpan PDF rekap bulan ini langsung ke Google Drive'
-                : 'Hubungkan Google Drive untuk menyimpan laporan'
-            }
-          >
-            <HardDrive className="w-4 h-4 text-blue-600" />
-            <span>{isSavingDrive ? 'Menyimpan...' : 'Simpan ke Drive'}</span>
-          </button>
+          {isSuperAdmin && (
+            <button
+              onClick={handleSavePdfToDrive}
+              disabled={isSavingDrive}
+              className="flex items-center gap-1.5 px-3.5 py-2 bg-blue-50 hover:bg-blue-100 text-blue-800 border border-blue-200 font-bold text-xs rounded-xl transition cursor-pointer disabled:opacity-50"
+              title={
+                driveAccessToken
+                  ? 'Simpan PDF rekap bulan ini langsung ke Google Drive'
+                  : 'Hubungkan Google Drive untuk menyimpan laporan'
+              }
+            >
+              <HardDrive className="w-4 h-4 text-blue-600" />
+              <span>{isSavingDrive ? 'Menyimpan...' : 'Simpan ke Drive'}</span>
+            </button>
+          )}
 
           <button
             onClick={() => window.print()}
@@ -328,18 +336,24 @@ export function MonthlyRecapMatrix({
           <label className="block text-[11px] font-bold text-slate-500 uppercase tracking-wider mb-1">
             Rombel Kelas
           </label>
-          <select
-            value={selectedClass}
-            onChange={(e) => setSelectedClass(e.target.value)}
-            className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500"
-          >
-            <option value="all">Semua Rombel Kelas</option>
-            {classes.map((c) => (
-              <option key={c} value={c}>
-                Kelas {c}
-              </option>
-            ))}
-          </select>
+          {lockedClassId ? (
+            <div className="w-full px-3 py-2 bg-emerald-50 border border-emerald-200 rounded-xl text-xs font-bold text-emerald-900">
+              Kelas {lockedClassId} (Khusus Walas)
+            </div>
+          ) : (
+            <select
+              value={effectiveClass}
+              onChange={(e) => setSelectedClass(e.target.value)}
+              className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+            >
+              <option value="all">Semua Rombel Kelas</option>
+              {classes.map((c) => (
+                <option key={c} value={c}>
+                  Kelas {c}
+                </option>
+              ))}
+            </select>
+          )}
         </div>
 
         <div>
@@ -378,7 +392,7 @@ export function MonthlyRecapMatrix({
           <div>
             <span className="text-[11px] font-bold uppercase text-slate-400">Santri Terdata</span>
             <p className="text-2xl font-black text-slate-800 mt-0.5">{filteredStudents.length}</p>
-            <p className="text-[11px] text-slate-500 font-medium">Kelas {selectedClass === 'all' ? 'Seluruh' : selectedClass}</p>
+            <p className="text-[11px] text-slate-500 font-medium">Kelas {effectiveClass === 'all' ? 'Seluruh' : effectiveClass}</p>
           </div>
           <div className="p-3 bg-blue-50 rounded-xl text-blue-600">
             <Users className="w-6 h-6" />

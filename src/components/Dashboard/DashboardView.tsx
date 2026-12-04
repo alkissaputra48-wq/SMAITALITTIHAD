@@ -1,6 +1,7 @@
 import { useState, useMemo, useEffect } from 'react';
 import { AttendanceCategory, AttendanceRecord, Student, User } from '../../types';
 import { getLocalDateStr } from '../../utils/dateUtils';
+import { getUserAllowedMenus } from '../../utils/permissions';
 import { StatCard } from './StatCard';
 import { PrayerTracker } from './PrayerTracker';
 import { ClassOverview } from './ClassOverview';
@@ -18,6 +19,7 @@ import {
   UserMinus,
   Hourglass,
   CheckSquare,
+  GraduationCap,
 } from 'lucide-react';
 
 interface DashboardViewProps {
@@ -52,6 +54,12 @@ export function DashboardView({
   onSendWhatsApp,
   onSelectClassFilter,
 }: DashboardViewProps) {
+  const isSuperAdmin = currentUser.role === 'super_admin';
+  const isWalas = currentUser.role === 'walas';
+  const walasClassId = isWalas ? currentUser.assignedClassId : undefined;
+  const allowedMenus = useMemo(() => getUserAllowedMenus(currentUser), [currentUser]);
+  const canAbsentInput = isSuperAdmin || allowedMenus.has('izin_sakit_alpa') || isWalas;
+  const canNotifications = isSuperAdmin || allowedMenus.has('notifikasi');
   const localToday = getLocalDateStr();
 
   // Monitoring date defaults to today (local time), auto-syncs whenever records change
@@ -78,12 +86,26 @@ export function DashboardView({
       ? null
       : categories.find((c) => c.id === selectedSessionId) || null;
 
-  const activeStudents = useMemo(() => students.filter((s) => s.status === 'aktif'), [students]);
+  const scopedStudents = useMemo(
+    () => (walasClassId ? students.filter((s) => s.classId === walasClassId) : students),
+    [students, walasClassId]
+  );
+
+  const scopedRecords = useMemo(() => {
+    if (!walasClassId) return attendanceRecords;
+    const ids = new Set(scopedStudents.map((s) => s.id));
+    return attendanceRecords.filter((r) => r.classId === walasClassId || ids.has(r.studentId));
+  }, [attendanceRecords, walasClassId, scopedStudents]);
+
+  const activeStudents = useMemo(
+    () => scopedStudents.filter((s) => s.status === 'aktif'),
+    [scopedStudents]
+  );
   const totalStudents = activeStudents.length;
 
   const dayRecords = useMemo(() => {
-    return attendanceRecords.filter((r) => r.date === monitoringDate);
-  }, [attendanceRecords, monitoringDate]);
+    return scopedRecords.filter((r) => r.date === monitoringDate);
+  }, [scopedRecords, monitoringDate]);
 
   // Metrics for selected date & session (when 'all', tracks unique students present/late/absent on that day + total logs)
   const metrics = useMemo(() => {
@@ -201,20 +223,20 @@ export function DashboardView({
 
         <div className="relative z-10 flex flex-col lg:flex-row lg:items-center justify-between gap-6">
           <div className="space-y-2">
-            <div className="inline-flex items-center gap-2 text-xs font-semibold text-emerald-200">
+            <div className="inline-flex items-center gap-2 text-xs font-semibold text-emerald-200 flex-wrap">
               <Sparkles className="w-3.5 h-3.5 text-amber-300" />
               <span>Portal Presensi Digital SMA IT AL ITTIHAD</span>
-              <span>·</span>
-              <span className="text-amber-300 font-mono">Alquran Akhlak Prestasi</span>
+              {walasClassId && (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-400/20 border border-amber-300/40 text-amber-200 font-bold">
+                  <GraduationCap className="w-3.5 h-3.5" />
+                  <span>Wali Kelas: {walasClassId}</span>
+                </span>
+              )}
             </div>
 
             <h1 className="text-2xl md:text-3xl font-extrabold text-white tracking-tight">
               Ahlan Wa Sahlan, {currentUser.name.split(',')[0]}!
             </h1>
-
-            <p className="text-emerald-100 text-xs md:text-sm max-w-2xl leading-relaxed">
-              Pemantauan otomatis harian tersinkron real-time: pantau siswa yang sudah masuk, terlambat, belum absen, serta progres kehadiran setiap sesi wajib pada hari terpilih.
-            </p>
 
             <div className="flex flex-wrap items-center gap-3 pt-1 text-xs text-emerald-300 font-medium">
               <div className="flex items-center gap-1.5">
@@ -229,41 +251,60 @@ export function DashboardView({
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
-            <button
-              type="button"
-              onClick={onQuickScan}
-              className="flex items-center gap-2 px-4 py-3 rounded-2xl bg-amber-400 hover:bg-amber-300 text-emerald-950 font-bold text-xs sm:text-sm shadow-lg shadow-amber-400/20 transition active:scale-95 cursor-pointer whitespace-nowrap"
-            >
-              <QrCode className="w-4 h-4 text-emerald-950" />
-              <span>Scan QR Code</span>
-            </button>
+            {allowedMenus.has('walas') && (
+              <button
+                type="button"
+                onClick={() => onNavigate('walas')}
+                className="flex items-center gap-2 px-4 py-3 rounded-2xl bg-amber-400 hover:bg-amber-300 text-emerald-950 font-bold text-xs sm:text-sm shadow-lg shadow-amber-400/20 transition active:scale-95 cursor-pointer whitespace-nowrap"
+              >
+                <GraduationCap className="w-4 h-4 text-emerald-950" />
+                <span>{walasClassId ? `Menu Walas (${walasClassId})` : 'Menu Wali Kelas'}</span>
+              </button>
+            )}
 
-            <button
-              type="button"
-              onClick={() => (onOpenAbsentInput ? onOpenAbsentInput('all') : onNavigate('izin_sakit_alpa'))}
-              className="flex items-center gap-2 px-4 py-3 rounded-2xl bg-white/15 hover:bg-white/25 text-white border border-white/25 font-semibold text-xs sm:text-sm transition active:scale-95 cursor-pointer whitespace-nowrap"
-            >
-              <UserMinus className="w-4 h-4 text-amber-300" />
-              <span>Input Izin / Sakit / Alpa</span>
-            </button>
+            {allowedMenus.has('scanner') && (
+              <button
+                type="button"
+                onClick={onQuickScan}
+                className="flex items-center gap-2 px-4 py-3 rounded-2xl bg-amber-400 hover:bg-amber-300 text-emerald-950 font-bold text-xs sm:text-sm shadow-lg shadow-amber-400/20 transition active:scale-95 cursor-pointer whitespace-nowrap"
+              >
+                <QrCode className="w-4 h-4 text-emerald-950" />
+                <span>Scan QR Code</span>
+              </button>
+            )}
 
-            <button
-              type="button"
-              onClick={onManualAttendance}
-              className="flex items-center gap-2 px-4 py-3 rounded-2xl bg-white/10 hover:bg-white/20 text-white border border-white/20 font-semibold text-xs sm:text-sm transition active:scale-95 cursor-pointer whitespace-nowrap"
-            >
-              <Users className="w-4 h-4 text-emerald-300" />
-              <span>Absen Manual</span>
-            </button>
+            {allowedMenus.has('izin_sakit_alpa') && (
+              <button
+                type="button"
+                onClick={() => (onOpenAbsentInput ? onOpenAbsentInput(walasClassId || 'all') : onNavigate('izin_sakit_alpa'))}
+                className="flex items-center gap-2 px-4 py-3 rounded-2xl bg-white/15 hover:bg-white/25 text-white border border-white/25 font-semibold text-xs sm:text-sm transition active:scale-95 cursor-pointer whitespace-nowrap"
+              >
+                <UserMinus className="w-4 h-4 text-amber-300" />
+                <span>Input Izin / Sakit / Alpa</span>
+              </button>
+            )}
 
-            <button
-              type="button"
-              onClick={() => onNavigate('rekap')}
-              className="flex items-center gap-2 px-4 py-3 rounded-2xl bg-white/10 hover:bg-white/20 text-white border border-white/20 font-semibold text-xs sm:text-sm transition active:scale-95 cursor-pointer whitespace-nowrap"
-            >
-              <FileSpreadsheet className="w-4 h-4 text-amber-300" />
-              <span>Rekap Bulanan</span>
-            </button>
+            {isSuperAdmin && (
+              <button
+                type="button"
+                onClick={onManualAttendance}
+                className="flex items-center gap-2 px-4 py-3 rounded-2xl bg-white/10 hover:bg-white/20 text-white border border-white/20 font-semibold text-xs sm:text-sm transition active:scale-95 cursor-pointer whitespace-nowrap"
+              >
+                <Users className="w-4 h-4 text-emerald-300" />
+                <span>Absen Manual</span>
+              </button>
+            )}
+
+            {allowedMenus.has('rekap') && (
+              <button
+                type="button"
+                onClick={() => onNavigate('rekap')}
+                className="flex items-center gap-2 px-4 py-3 rounded-2xl bg-white/10 hover:bg-white/20 text-white border border-white/20 font-semibold text-xs sm:text-sm transition active:scale-95 cursor-pointer whitespace-nowrap"
+              >
+                <FileSpreadsheet className="w-4 h-4 text-amber-300" />
+                <span>Rekap Bulanan</span>
+              </button>
+            )}
           </div>
         </div>
       </div>
@@ -384,6 +425,34 @@ export function DashboardView({
         </div>
       </div>
 
+      {/* Monitoring Rombel (Full Width & Moved Up Above Stats) */}
+      <div className="w-full">
+        <ClassOverview
+          students={scopedStudents}
+          categories={categories}
+          attendanceRecords={scopedRecords}
+          todayDateStr={monitoringDate}
+          externalCategoryId={selectedSessionId}
+          onSelectClass={(cls) => {
+            if (allowedMenus.has('presensi')) {
+              if (onSelectClassFilter) onSelectClassFilter(cls);
+              onNavigate('presensi');
+            } else if (allowedMenus.has('walas')) {
+              onNavigate('walas');
+            }
+          }}
+          onOpenAbsentInput={
+            allowedMenus.has('izin_sakit_alpa')
+              ? onOpenAbsentInput
+              : allowedMenus.has('walas')
+              ? () => onNavigate('walas')
+              : undefined
+          }
+          onQuickMarkAbsent={canAbsentInput ? onQuickMarkAbsent : undefined}
+          onSendWhatsApp={canNotifications ? onSendWhatsApp : undefined}
+        />
+      </div>
+
       {/* Primary Key Stats Grid */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-4">
         <StatCard
@@ -393,8 +462,8 @@ export function DashboardView({
           colorClass="text-emerald-700"
           bgLightClass="bg-emerald-50"
           borderClass="border-emerald-200"
-          subtext={`Terdaftar di ${classCount} Rombel Kelas`}
-          onClick={() => onNavigate('siswa')}
+          subtext={walasClassId ? `Rombel Kelas ${walasClassId}` : `Terdaftar di ${classCount} Rombel Kelas`}
+          onClick={isSuperAdmin ? () => onNavigate('siswa') : allowedMenus.has('walas') ? () => onNavigate('walas') : undefined}
         />
 
         <StatCard
@@ -406,7 +475,7 @@ export function DashboardView({
           bgLightClass="bg-emerald-50"
           borderClass="border-emerald-200"
           subtext={`${metrics.hadir} tepat waktu · ${metrics.terlambat} telat`}
-          onClick={() => onNavigate('presensi')}
+          onClick={() => onNavigate(allowedMenus.has('presensi') ? 'presensi' : allowedMenus.has('walas') ? 'walas' : 'dashboard')}
         />
 
         <StatCard
@@ -417,8 +486,8 @@ export function DashboardView({
           colorClass="text-amber-600"
           bgLightClass="bg-amber-50"
           borderClass="border-amber-200"
-          subtext="Siswa scan melewati toleransi"
-          onClick={() => onNavigate('presensi')}
+          subtext="Siswa scan melewati jam mulai"
+          onClick={() => onNavigate(allowedMenus.has('presensi') ? 'presensi' : allowedMenus.has('walas') ? 'walas' : 'dashboard')}
         />
 
         <StatCard
@@ -429,8 +498,16 @@ export function DashboardView({
           colorClass="text-amber-700"
           bgLightClass="bg-amber-50"
           borderClass="border-amber-200"
-          subtext="Klik untuk input Izin/Sakit/Alpa"
-          onClick={() => (onOpenAbsentInput ? onOpenAbsentInput('all') : onNavigate('izin_sakit_alpa'))}
+          subtext={canAbsentInput ? 'Klik untuk input Izin/Sakit/Alpa' : 'Belum tercatat pada sesi ini'}
+          onClick={() =>
+            allowedMenus.has('izin_sakit_alpa')
+              ? onOpenAbsentInput
+                ? onOpenAbsentInput(walasClassId || 'all')
+                : onNavigate('izin_sakit_alpa')
+              : allowedMenus.has('walas')
+              ? onNavigate('walas')
+              : onNavigate('presensi')
+          }
         />
 
         <StatCard
@@ -442,7 +519,15 @@ export function DashboardView({
           bgLightClass="bg-purple-50"
           borderClass="border-purple-200"
           subtext="Dengan surat / konfirmasi wali"
-          onClick={() => (onOpenAbsentInput ? onOpenAbsentInput('all') : onNavigate('izin_sakit_alpa'))}
+          onClick={() =>
+            allowedMenus.has('izin_sakit_alpa')
+              ? onOpenAbsentInput
+                ? onOpenAbsentInput(walasClassId || 'all')
+                : onNavigate('izin_sakit_alpa')
+              : allowedMenus.has('walas')
+              ? onNavigate('walas')
+              : onNavigate('presensi')
+          }
         />
 
         <StatCard
@@ -454,49 +539,38 @@ export function DashboardView({
           bgLightClass="bg-rose-50"
           borderClass="border-rose-200"
           subtext="Perlu notifikasi WA ke Wali"
-          onClick={() => onNavigate('notifikasi')}
+          onClick={() =>
+            onNavigate(
+              canNotifications
+                ? 'notifikasi'
+                : allowedMenus.has('walas')
+                ? 'walas'
+                : 'presensi'
+            )
+          }
+        />
+      </div>
+
+      {/* Prayer & Ibadah Progress Tracker (Full Width Row) */}
+      <div className="w-full">
+        <PrayerTracker
+          students={scopedStudents}
+          categories={categories}
+          attendanceRecords={scopedRecords}
+          todayDateStr={monitoringDate}
         />
       </div>
 
       {/* Live Student Check-in / Late / Belum Absen Monitor */}
       <LiveFeed
-        records={attendanceRecords}
-        students={students}
+        records={scopedRecords}
+        students={scopedStudents}
         categories={categories}
         selectedDateStr={monitoringDate}
         selectedSessionId={selectedSessionId}
-        onSendWhatsApp={onSendWhatsApp}
-        onQuickMarkAbsent={onQuickMarkAbsent}
+        onSendWhatsApp={canNotifications ? onSendWhatsApp : undefined}
+        onQuickMarkAbsent={canAbsentInput ? onQuickMarkAbsent : undefined}
       />
-
-      {/* Middle Row: Prayer Tracker & Class Distribution Monitoring */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        <div className="lg:col-span-5">
-          <PrayerTracker
-            students={students}
-            categories={categories}
-            attendanceRecords={attendanceRecords}
-            todayDateStr={monitoringDate}
-          />
-        </div>
-
-        <div className="lg:col-span-7">
-          <ClassOverview
-            students={students}
-            categories={categories}
-            attendanceRecords={attendanceRecords}
-            todayDateStr={monitoringDate}
-            externalCategoryId={selectedSessionId}
-            onSelectClass={(cls) => {
-              if (onSelectClassFilter) onSelectClassFilter(cls);
-              onNavigate('presensi');
-            }}
-            onOpenAbsentInput={onOpenAbsentInput}
-            onQuickMarkAbsent={onQuickMarkAbsent}
-            onSendWhatsApp={onSendWhatsApp}
-          />
-        </div>
-      </div>
     </div>
   );
 }

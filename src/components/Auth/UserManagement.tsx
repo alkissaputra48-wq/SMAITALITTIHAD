@@ -1,6 +1,12 @@
-import React, { useState } from 'react';
-import { User, UserRole } from '../../types';
+import React, { useState, useMemo } from 'react';
+import { AttendanceRecord, Student, User, UserRole } from '../../types';
 import { hashPassword, sanitizeDocId } from '../../services/crypto';
+import {
+  TOGGLEABLE_ADMIN_MENUS,
+  DEFAULT_REGULAR_ADMIN_MENUS,
+  DEFAULT_WALAS_MENUS,
+  getUserAllowedMenus,
+} from '../../utils/permissions';
 import {
   ShieldCheck,
   UserPlus,
@@ -11,39 +17,78 @@ import {
   Lock,
   CheckCircle,
   Cloud,
+  Layers,
+  SlidersHorizontal,
+  CheckSquare,
+  Square,
+  UserCheck,
+  XCircle,
+  Clock,
 } from 'lucide-react';
 
 interface UserManagementProps {
   users: User[];
+  students: Student[];
+  attendanceRecords: AttendanceRecord[];
   currentUser: User;
   onAddUser: (u: User) => Promise<void> | void;
   onUpdateUser: (id: string, u: Partial<User>) => Promise<void> | void;
   onDeleteUser: (id: string) => Promise<void> | void;
-  onResetSystemData: () => void;
-  onClearAttendance?: () => void;
+  onDeleteStudentsByClass: (classId: string) => Promise<void> | void;
+  onClearAllStudents: () => Promise<void> | void;
+  onResetSystemData: () => Promise<void> | void;
+  onClearAttendance?: () => Promise<void> | void;
 }
 
 export function UserManagement({
   users,
+  students,
+  attendanceRecords,
   currentUser,
   onAddUser,
   onUpdateUser,
   onDeleteUser,
+  onDeleteStudentsByClass,
+  onClearAllStudents,
   onResetSystemData,
   onClearAttendance,
 }: UserManagementProps) {
+  const isSuperAdmin = currentUser.role === 'super_admin';
   const [isAddOpen, setIsAddOpen] = useState(false);
   const [newUsername, setNewUsername] = useState('');
   const [newName, setNewName] = useState('');
   const [newRole, setNewRole] = useState<UserRole>('super_admin');
+  const [newAssignedClassId, setNewAssignedClassId] = useState('');
   const [newEmail, setNewEmail] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [allowAdminLogin, setAllowAdminLogin] = useState(true);
+  const [newAllowedMenus, setNewAllowedMenus] = useState<string[]>(DEFAULT_REGULAR_ADMIN_MENUS);
   const [isSaving, setIsSaving] = useState(false);
+  const [selectedClassToReduce, setSelectedClassToReduce] = useState('');
 
   const [passwordEditUserId, setPasswordEditUserId] = useState<string | null>(null);
   const [updatedPassword, setUpdatedPassword] = useState('');
+  const [menuEditUserId, setMenuEditUserId] = useState<string | null>(null);
+  const [editingMenus, setEditingMenus] = useState<string[]>(DEFAULT_REGULAR_ADMIN_MENUS);
+  const [editingAssignedClassId, setEditingAssignedClassId] = useState<string>('');
+  const [pendingMenusMap, setPendingMenusMap] = useState<Record<string, string[]>>({});
+  const [pendingClassMap, setPendingClassMap] = useState<Record<string, string>>({});
   const [feedbackMsg, setFeedbackMsg] = useState<string | null>(null);
+
+  const pendingUsers = useMemo(
+    () => users.filter((u) => u.approvalStatus === 'pending'),
+    [users]
+  );
+
+  const registeredUsers = useMemo(
+    () => users.filter((u) => u.approvalStatus !== 'pending'),
+    [users]
+  );
+
+  const classes = useMemo(
+    () => Array.from(new Set(students.map((s) => s.classId))).sort(),
+    [students]
+  );
 
   const showNotice = (msg: string) => {
     setFeedbackMsg(msg);
@@ -60,6 +105,11 @@ export function UserManagement({
       return;
     }
 
+    if (newRole === 'walas' && !newAssignedClassId.trim()) {
+      alert('Pilih Kelas Binaan untuk akun Wali Kelas (Walas).');
+      return;
+    }
+
     setIsSaving(true);
     try {
       const passwordHash = await hashPassword(newPassword);
@@ -68,7 +118,9 @@ export function UserManagement({
         username: cleanUsername,
         name: newName.trim(),
         role: newRole,
+        assignedClassId: newRole === 'walas' ? newAssignedClassId.trim() : undefined,
         isAdmin: newRole === 'super_admin' ? true : allowAdminLogin,
+        allowedMenus: newRole === 'super_admin' ? undefined : newAllowedMenus,
         passwordHash,
         email: newEmail.trim() || undefined,
         createdAt: new Date().toISOString().split('T')[0],
@@ -80,7 +132,9 @@ export function UserManagement({
       setNewEmail('');
       setNewPassword('');
       setNewRole('super_admin');
+      setNewAssignedClassId('');
       setAllowAdminLogin(true);
+      setNewAllowedMenus(DEFAULT_REGULAR_ADMIN_MENUS);
       setIsAddOpen(false);
       showNotice(`Akun @${cleanUsername} berhasil ditambahkan dan disinkronkan ke Cloud Database.`);
     } finally {
@@ -107,7 +161,7 @@ export function UserManagement({
     const nextAdmin = !(u.isAdmin === true || u.role === 'super_admin');
     await onUpdateUser(u.id, {
       isAdmin: nextAdmin,
-      role: nextAdmin && u.role !== 'super_admin' ? u.role : u.role,
+      role: u.role,
     });
     showNotice(
       nextAdmin
@@ -116,7 +170,75 @@ export function UserManagement({
     );
   };
 
-  const adminCount = users.filter((u) => u.role === 'super_admin' || u.isAdmin).length;
+  const toggleMenuInList = (list: string[], menuId: string): string[] => {
+    return list.includes(menuId) ? list.filter((id) => id !== menuId) : [...list, menuId];
+  };
+
+  const handleSaveUserMenus = async (u: User) => {
+    const finalMenus = editingMenus.length > 0 ? editingMenus : ['dashboard'];
+    setIsSaving(true);
+    try {
+      await onUpdateUser(u.id, {
+        allowedMenus: finalMenus,
+        assignedClassId:
+          u.role === 'walas' ? editingAssignedClassId.trim() || u.assignedClassId : u.assignedClassId,
+      });
+      setMenuEditUserId(null);
+      showNotice(`Hak akses menu untuk @${u.username} berhasil diperbarui.`);
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const handleApproveUser = async (u: User) => {
+    const defaultMenusForUser =
+      u.role === 'walas' ? DEFAULT_WALAS_MENUS : DEFAULT_REGULAR_ADMIN_MENUS;
+    const chosenMenus = pendingMenusMap[u.id] || u.allowedMenus || defaultMenusForUser;
+    const finalMenus = chosenMenus.length > 0 ? chosenMenus : ['dashboard'];
+    const chosenClassId = (pendingClassMap[u.id] ?? u.assignedClassId ?? '').trim();
+    setIsSaving(true);
+    try {
+      await onUpdateUser(u.id, {
+        isAdmin: true,
+        approvalStatus: 'approved',
+        allowedMenus: finalMenus,
+        assignedClassId: chosenClassId || undefined,
+      });
+      showNotice(`Akun ${u.name} (${u.email || '@' + u.username}) berhasil di-ACC dan kini aktif.`);
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const handleRejectUser = async (u: User) => {
+    if (!window.confirm(`Tolak permintaan pendaftaran akun "${u.name}" (${u.email || u.username})?`)) {
+      return;
+    }
+    setIsSaving(true);
+    try {
+      await onUpdateUser(u.id, {
+        isAdmin: false,
+        approvalStatus: 'rejected',
+      });
+      showNotice(`Permintaan akun ${u.name} telah ditolak.`);
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const adminCount = users.filter((u) => u.role === 'super_admin' || (u.isAdmin && u.approvalStatus !== 'pending' && u.approvalStatus !== 'rejected')).length;
+
+  if (!isSuperAdmin) {
+    return (
+      <div className="bg-white p-8 rounded-2xl border border-slate-200 shadow-sm text-center space-y-2">
+        <ShieldCheck className="w-10 h-10 mx-auto text-slate-300" />
+        <h2 className="text-lg font-bold text-slate-900">Akses Khusus Super Admin</h2>
+        <p className="text-xs text-slate-500">
+          Menu Pengaturan &amp; Kelola Admin hanya tersedia untuk Super Admin.
+        </p>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-6">
@@ -145,6 +267,143 @@ export function UserManagement({
         <div className="p-3.5 bg-emerald-50 border border-emerald-200 rounded-xl text-emerald-800 text-xs font-semibold flex items-center gap-2">
           <CheckCircle className="w-4 h-4 text-emerald-600 flex-shrink-0" />
           <span>{feedbackMsg}</span>
+        </div>
+      )}
+
+      {/* Pending Account Approvals Queue */}
+      {pendingUsers.length > 0 && (
+        <div className="bg-amber-50/70 p-5 rounded-2xl border-2 border-amber-300 shadow-sm space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <div className="p-2 rounded-xl bg-amber-500 text-white">
+                <Clock className="w-4 h-4" />
+              </div>
+              <div>
+                <h3 className="font-bold text-amber-950 text-sm">
+                  Permintaan Pendaftaran Akun Baru ({pendingUsers.length} Menunggu ACC)
+                </h3>
+                <p className="text-xs text-amber-800">
+                  Pilih menu yang boleh diakses lalu klik <b>ACC / Setujui</b> agar pengguna bisa masuk dengan emailnya.
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <div className="space-y-3">
+            {pendingUsers.map((pu) => {
+              const defaultMenusForPending =
+                pu.role === 'walas' ? DEFAULT_WALAS_MENUS : DEFAULT_REGULAR_ADMIN_MENUS;
+              const selectedMenus = pendingMenusMap[pu.id] || pu.allowedMenus || defaultMenusForPending;
+              const selectedPendingClass = pendingClassMap[pu.id] ?? pu.assignedClassId ?? '';
+              return (
+                <div
+                  key={pu.id}
+                  className="bg-white p-4 rounded-xl border border-amber-200 space-y-3 shadow-2xs"
+                >
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h4 className="font-bold text-slate-900 text-sm">{pu.name}</h4>
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 uppercase">
+                          Menunggu ACC
+                        </span>
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-700 uppercase">
+                          {pu.role === 'walas' ? 'Wali Kelas (Walas)' : pu.role.replace('_', ' ')}
+                        </span>
+                        {pu.assignedClassId && (
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-teal-100 text-teal-800">
+                            Kelas {pu.assignedClassId}
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-xs text-slate-500 font-mono mt-0.5">
+                        {pu.email || '-'} • @{pu.username} {pu.createdAt ? `• Daftar ${pu.createdAt}` : ''}
+                      </p>
+                    </div>
+
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        disabled={isSaving}
+                        onClick={() => handleApproveUser(pu)}
+                        className="flex items-center gap-1.5 px-3.5 py-2 bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white text-xs font-bold rounded-xl shadow-xs transition cursor-pointer"
+                      >
+                        <UserCheck className="w-3.5 h-3.5" />
+                        <span>ACC / Setujui</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isSaving}
+                        onClick={() => handleRejectUser(pu)}
+                        className="flex items-center gap-1.5 px-3 py-2 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-bold rounded-xl transition cursor-pointer"
+                      >
+                        <XCircle className="w-3.5 h-3.5" />
+                        <span>Tolak</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {pu.role === 'walas' && (
+                    <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center gap-2">
+                      <label className="text-[11px] font-bold text-slate-600">
+                        Kelas Binaan Walas:
+                      </label>
+                      <select
+                        value={selectedPendingClass}
+                        onChange={(e) =>
+                          setPendingClassMap((prev) => ({ ...prev, [pu.id]: e.target.value }))
+                        }
+                        className="px-2.5 py-1 bg-slate-50 border border-slate-200 rounded-lg text-xs font-semibold text-slate-800"
+                      >
+                        <option value="">-- Pilih Kelas --</option>
+                        {classes.map((cls) => (
+                          <option key={cls} value={cls}>
+                            Kelas {cls}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+
+                  {/* Quick menu checkboxes for this pending registrant */}
+                  <div className="pt-2 border-t border-slate-100">
+                    <p className="text-[11px] font-bold text-slate-600 mb-2">
+                      Ceklis Menu yang Diizinkan Saat ACC:
+                    </p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {TOGGLEABLE_ADMIN_MENUS.map((menu) => {
+                        const checked = selectedMenus.includes(menu.id);
+                        return (
+                          <button
+                            key={menu.id}
+                            type="button"
+                            onClick={() =>
+                              setPendingMenusMap((prev) => ({
+                                ...prev,
+                                [pu.id]: toggleMenuInList(selectedMenus, menu.id),
+                              }))
+                            }
+                            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-semibold transition cursor-pointer ${
+                              checked
+                                ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
+                                : 'bg-slate-50 border-slate-200 text-slate-500'
+                            }`}
+                          >
+                            {checked ? (
+                              <CheckSquare className="w-3.5 h-3.5 text-emerald-600" />
+                            ) : (
+                              <Square className="w-3.5 h-3.5 text-slate-300" />
+                            )}
+                            <span>{menu.label}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
         </div>
       )}
 
@@ -217,14 +476,58 @@ export function UserManagement({
               </label>
               <select
                 value={newRole}
-                onChange={(e) => setNewRole(e.target.value as UserRole)}
+                onChange={(e) => {
+                  const selected = e.target.value as UserRole;
+                  setNewRole(selected);
+                  if (selected === 'walas') {
+                    setNewAllowedMenus(DEFAULT_WALAS_MENUS);
+                    if (!newAssignedClassId && classes[0]) {
+                      setNewAssignedClassId(classes[0]);
+                    }
+                  } else if (selected !== 'super_admin') {
+                    setNewAllowedMenus(DEFAULT_REGULAR_ADMIN_MENUS);
+                  }
+                }}
                 className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-semibold focus:ring-2 focus:ring-emerald-500"
               >
                 <option value="super_admin">Super Admin (Akses Penuh)</option>
+                <option value="walas">Admin Wali Kelas (Walas)</option>
                 <option value="staf_tu">Admin Staf Tata Usaha (TU)</option>
-                <option value="guru">Admin Guru Piket / Wali Kelas</option>
+                <option value="guru">Admin Guru Piket</option>
               </select>
             </div>
+
+            {newRole === 'walas' && (
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Kelas Binaan (Walas) *
+                </label>
+                {classes.length > 0 ? (
+                  <select
+                    value={newAssignedClassId}
+                    onChange={(e) => setNewAssignedClassId(e.target.value)}
+                    className="w-full px-3 py-2 bg-white border border-emerald-300 rounded-xl text-xs font-bold text-emerald-950 focus:ring-2 focus:ring-emerald-500"
+                    required
+                  >
+                    <option value="">-- Pilih Kelas --</option>
+                    {classes.map((cls) => (
+                      <option key={cls} value={cls}>
+                        Kelas {cls}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <input
+                    type="text"
+                    value={newAssignedClassId}
+                    onChange={(e) => setNewAssignedClassId(e.target.value)}
+                    placeholder="Contoh: XII 1"
+                    className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-semibold focus:ring-2 focus:ring-emerald-500"
+                    required
+                  />
+                )}
+              </div>
+            )}
 
             <div className="flex flex-col justify-end gap-2">
               {newRole !== 'super_admin' && (
@@ -256,6 +559,73 @@ export function UserManagement({
                 </button>
               </div>
             </div>
+
+            {newRole !== 'super_admin' && (
+              <div className="md:col-span-3 p-3.5 bg-white rounded-xl border border-emerald-200 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p className="text-xs font-bold text-slate-800">
+                      Ceklis Menu yang Dapat Diakses Admin Ini
+                    </p>
+                    <p className="text-[11px] text-slate-500">
+                      Kelola Siswa, Sinkronisasi Pusat &amp; Pengaturan Admin tetap khusus Super Admin.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                    <button
+                      type="button"
+                      onClick={() => setNewAllowedMenus(DEFAULT_WALAS_MENUS)}
+                      className="px-2.5 py-1 rounded-lg bg-teal-50 hover:bg-teal-100 border border-teal-200 font-semibold text-teal-800 cursor-pointer"
+                    >
+                      Default Walas (Walas + Monitor + Rekap)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setNewAllowedMenus(DEFAULT_REGULAR_ADMIN_MENUS)}
+                      className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 font-semibold text-slate-700 cursor-pointer"
+                    >
+                      Scan &amp; Monitor Saja
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setNewAllowedMenus(TOGGLEABLE_ADMIN_MENUS.map((m) => m.id))}
+                      className="px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 font-semibold text-emerald-800 cursor-pointer"
+                    >
+                      Ceklis Semua
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                  {TOGGLEABLE_ADMIN_MENUS.map((menu) => {
+                    const checked = newAllowedMenus.includes(menu.id);
+                    return (
+                      <label
+                        key={menu.id}
+                        className={`flex items-start gap-2 p-2 rounded-lg border text-xs cursor-pointer transition ${
+                          checked
+                            ? 'bg-emerald-50/70 border-emerald-300 text-emerald-950'
+                            : 'bg-slate-50 border-slate-200 text-slate-600'
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() =>
+                            setNewAllowedMenus((prev) => toggleMenuInList(prev, menu.id))
+                          }
+                          className="mt-0.5 w-3.5 h-3.5 accent-emerald-600 rounded"
+                        />
+                        <div className="min-w-0">
+                          <p className="font-bold leading-tight">{menu.label}</p>
+                          <p className="text-[10px] text-slate-500 leading-snug">{menu.description}</p>
+                        </div>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </form>
         </div>
       )}
@@ -296,7 +666,7 @@ export function UserManagement({
       {/* Users Table */}
       <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
         <div className="p-4 border-b border-slate-100 flex items-center justify-between">
-          <h3 className="font-bold text-slate-800 text-sm">Daftar Akun Terdaftar di Database ({users.length})</h3>
+          <h3 className="font-bold text-slate-800 text-sm">Daftar Akun Terdaftar di Database ({registeredUsers.length})</h3>
           <span className="text-xs text-emerald-700 font-semibold flex items-center gap-1">
             <Lock className="w-3.5 h-3.5" />
             Kredensial Terenkripsi SHA-256
@@ -304,9 +674,14 @@ export function UserManagement({
         </div>
 
         <div className="divide-y divide-slate-100">
-          {users.map((u) => {
+          {registeredUsers.map((u) => {
             const isSelf = u.id === currentUser.id;
-            const hasAdminAccess = u.role === 'super_admin' || u.isAdmin === true;
+            const isRejected = u.approvalStatus === 'rejected';
+            const hasAdminAccess = !isRejected && (u.role === 'super_admin' || u.isAdmin === true);
+            const userMenuSet = getUserAllowedMenus(u);
+            const activeMenuLabels = TOGGLEABLE_ADMIN_MENUS.filter((m) => userMenuSet.has(m.id)).map(
+              (m) => m.label
+            );
 
             return (
               <div
@@ -328,17 +703,29 @@ export function UserManagement({
                         )}
                         <span
                           className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
-                            hasAdminAccess
+                            isRejected
+                              ? 'bg-rose-50 text-rose-700 border border-rose-200'
+                              : hasAdminAccess
                               ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
                               : 'bg-slate-100 text-slate-500 border border-slate-200'
                           }`}
                         >
-                          {hasAdminAccess ? 'Login Admin: Diizinkan' : 'Login Admin: Terkunci'}
+                          {isRejected
+                            ? 'Ditolak'
+                            : hasAdminAccess
+                            ? 'Login Aktif (Di-ACC)'
+                            : 'Login Terkunci'}
                         </span>
                       </div>
                       <p className="text-xs text-slate-400 font-mono">
                         @{u.username} • {u.email || 'tanpa email'}
                       </p>
+                      {u.role !== 'super_admin' && (
+                        <p className="text-[11px] text-emerald-800 mt-1">
+                          <span className="font-bold">Menu Aktif ({activeMenuLabels.length}):</span>{' '}
+                          {activeMenuLabels.join(', ') || 'Dashboard'}
+                        </p>
+                      )}
                     </div>
                   </div>
 
@@ -347,28 +734,63 @@ export function UserManagement({
                       className={`px-3 py-1 rounded-full text-xs font-bold uppercase tracking-wider ${
                         u.role === 'super_admin'
                           ? 'bg-amber-100 text-amber-800'
+                          : u.role === 'walas'
+                          ? 'bg-teal-100 text-teal-800'
                           : u.role === 'guru'
                           ? 'bg-emerald-100 text-emerald-800'
                           : 'bg-blue-100 text-blue-800'
                       }`}
                     >
-                      {u.role.replace('_', ' ')}
+                      {u.role === 'walas'
+                        ? `WALAS${u.assignedClassId ? ` · KELAS ${u.assignedClassId}` : ''}`
+                        : u.role.replace('_', ' ')}
                     </span>
 
                     {!isSelf && u.role !== 'super_admin' && (
-                      <button
-                        onClick={() => handleToggleAdminLogin(u)}
-                        className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition cursor-pointer ${
-                          hasAdminAccess
-                            ? 'bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200'
-                            : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200'
-                        }`}
-                      >
-                        {hasAdminAccess ? 'Cabut Izin Login' : 'Izinkan Login Admin'}
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (menuEditUserId === u.id) {
+                              setMenuEditUserId(null);
+                            } else {
+                              setMenuEditUserId(u.id);
+                              setEditingMenus(Array.from(getUserAllowedMenus(u)));
+                              setEditingAssignedClassId(u.assignedClassId || '');
+                            }
+                          }}
+                          className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition flex items-center gap-1 cursor-pointer ${
+                            menuEditUserId === u.id
+                              ? 'bg-emerald-700 text-white'
+                              : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200'
+                          }`}
+                        >
+                          <SlidersHorizontal className="w-3.5 h-3.5" />
+                          <span>Atur Menu</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() =>
+                            isRejected ? handleApproveUser(u) : handleToggleAdminLogin(u)
+                          }
+                          className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition cursor-pointer ${
+                            hasAdminAccess
+                              ? 'bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200'
+                              : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200'
+                          }`}
+                        >
+                          {isRejected
+                            ? 'ACC / Aktifkan'
+                            : hasAdminAccess
+                            ? 'Cabut Izin Login'
+                            : 'Izinkan Login'}
+                        </button>
+                      </>
                     )}
 
                     <button
+                      type="button"
                       onClick={() => {
                         setPasswordEditUserId(passwordEditUserId === u.id ? null : u.id);
                         setUpdatedPassword('');
@@ -381,6 +803,7 @@ export function UserManagement({
 
                     {users.length > 1 && !isSelf && (
                       <button
+                        type="button"
                         onClick={() => {
                           if (window.confirm(`Hapus akun ${u.name} dari database?`)) {
                             onDeleteUser(u.id);
@@ -394,6 +817,117 @@ export function UserManagement({
                     )}
                   </div>
                 </div>
+
+                {/* Inline Checkable Menu Permissions Editor */}
+                {menuEditUserId === u.id && u.role !== 'super_admin' && (
+                  <div className="p-3.5 bg-emerald-50/50 rounded-xl border border-emerald-200 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <p className="text-xs font-bold text-emerald-950">
+                          Atur Akses Menu untuk {u.name}
+                        </p>
+                        <p className="text-[11px] text-slate-500">
+                          Ceklis menu yang diizinkan lalu simpan. Perubahan berlaku seketika.
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                        <button
+                          type="button"
+                          onClick={() => setEditingMenus(DEFAULT_WALAS_MENUS)}
+                          className="px-2.5 py-1 rounded-lg bg-white border border-teal-200 hover:bg-teal-50 font-semibold text-teal-800 cursor-pointer"
+                        >
+                          Default Walas
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEditingMenus(DEFAULT_REGULAR_ADMIN_MENUS)}
+                          className="px-2.5 py-1 rounded-lg bg-white border border-slate-200 hover:bg-slate-100 font-semibold text-slate-700 cursor-pointer"
+                        >
+                          Default Scan &amp; Monitor
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setEditingMenus(TOGGLEABLE_ADMIN_MENUS.map((m) => m.id))
+                          }
+                          className="px-2.5 py-1 rounded-lg bg-white border border-emerald-200 hover:bg-emerald-100 font-semibold text-emerald-800 cursor-pointer"
+                        >
+                          Ceklis Semua
+                        </button>
+                      </div>
+                    </div>
+
+                    {u.role === 'walas' && (
+                      <div className="flex flex-wrap items-center gap-2 p-2.5 bg-white rounded-lg border border-emerald-200">
+                        <label className="text-xs font-bold text-slate-700">
+                          Kelas Binaan Walas:
+                        </label>
+                        <select
+                          value={editingAssignedClassId}
+                          onChange={(e) => setEditingAssignedClassId(e.target.value)}
+                          className="px-2.5 py-1 bg-slate-50 border border-slate-200 rounded-lg text-xs font-semibold text-slate-800"
+                        >
+                          <option value="">-- Pilih Kelas --</option>
+                          {classes.map((cls) => (
+                            <option key={cls} value={cls}>
+                              Kelas {cls}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                      {TOGGLEABLE_ADMIN_MENUS.map((menu) => {
+                        const checked = editingMenus.includes(menu.id);
+                        return (
+                          <button
+                            key={menu.id}
+                            type="button"
+                            onClick={() =>
+                              setEditingMenus((prev) => toggleMenuInList(prev, menu.id))
+                            }
+                            className={`flex items-start gap-2 p-2.5 rounded-lg border text-left text-xs transition cursor-pointer ${
+                              checked
+                                ? 'bg-white border-emerald-400 text-emerald-950 shadow-2xs'
+                                : 'bg-slate-50 border-slate-200 text-slate-500'
+                            }`}
+                          >
+                            {checked ? (
+                              <CheckSquare className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                            ) : (
+                              <Square className="w-4 h-4 text-slate-300 shrink-0 mt-0.5" />
+                            )}
+                            <div className="min-w-0">
+                              <p className="font-bold leading-tight">{menu.label}</p>
+                              <p className="text-[10px] text-slate-500 leading-snug">
+                                {menu.description}
+                              </p>
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <div className="flex items-center justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setMenuEditUserId(null)}
+                        className="px-3 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-800 cursor-pointer"
+                      >
+                        Batal
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isSaving}
+                        onClick={() => handleSaveUserMenus(u)}
+                        className="px-4 py-1.5 bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white text-xs font-bold rounded-lg transition cursor-pointer"
+                      >
+                        {isSaving ? 'Menyimpan...' : 'Simpan Hak Akses Menu'}
+                      </button>
+                    </div>
+                  </div>
+                )}
 
                 {passwordEditUserId === u.id && (
                   <div className="pl-13 flex flex-wrap items-center gap-2 pt-1">
@@ -427,54 +961,111 @@ export function UserManagement({
         </div>
       </div>
 
-      {/* Clean Slate & Reset Section */}
-      <div className="space-y-3">
-        {onClearAttendance && (
-          <div className="p-5 rounded-2xl bg-rose-50/50 border border-rose-200/80 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-            <div>
-              <h4 className="text-xs font-bold uppercase tracking-wider text-rose-800 flex items-center gap-1.5">
-                <Trash2 className="w-4 h-4 text-rose-600" />
-                <span>Kosongkan Riwayat Presensi (Data Dummy Bersih)</span>
-              </h4>
-              <p className="text-xs text-slate-600 mt-0.5">
-                Hapus seluruh data presensi di cloud database sehingga sistem bersih. Master data santri dan kategori tetap aman.
-              </p>
-            </div>
+      {/* Kurangi / Hapus Data Database (Super Admin Only) */}
+      <div className="bg-white p-5 rounded-2xl border border-rose-200/80 shadow-sm space-y-4">
+        <div>
+          <h3 className="font-bold text-slate-900 text-sm flex items-center gap-2">
+            <Trash2 className="w-4 h-4 text-rose-600" />
+            <span>Kurangi / Hapus Data Database</span>
+          </h3>
+          <p className="text-xs text-slate-500 mt-0.5">
+            Penghapusan akan langsung disinkronkan dan memengaruhi data di semua sesi Admin secara permanen.
+          </p>
+        </div>
 
+        {/* Delete by Class */}
+        <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
+          <label className="block text-xs font-bold text-slate-700 flex items-center gap-1.5">
+            <Layers className="w-3.5 h-3.5 text-slate-500" />
+            <span>Kurangi Data Siswa Per Kelas</span>
+          </label>
+          <div className="flex flex-col sm:flex-row gap-2">
+            <select
+              value={selectedClassToReduce}
+              onChange={(e) => setSelectedClassToReduce(e.target.value)}
+              className="flex-1 px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-semibold text-slate-800"
+            >
+              <option value="">-- Pilih Kelas untuk Dihapus --</option>
+              {classes.map((cls) => (
+                <option key={cls} value={cls}>
+                  Kelas {cls} ({students.filter((s) => s.classId === cls).length} siswa)
+                </option>
+              ))}
+            </select>
             <button
-              onClick={() => {
-                if (window.confirm('Kosongkan semua riwayat presensi di Cloud Database? Master data siswa tetap ada.')) {
-                  onClearAttendance();
+              type="button"
+              disabled={!selectedClassToReduce}
+              onClick={async () => {
+                if (!selectedClassToReduce) return;
+                if (
+                  window.confirm(
+                    `Hapus seluruh siswa Kelas ${selectedClassToReduce} beserta log presensinya dari database?`
+                  )
+                ) {
+                  await onDeleteStudentsByClass(selectedClassToReduce);
+                  showNotice(`Seluruh siswa Kelas ${selectedClassToReduce} telah dihapus dari database.`);
+                  setSelectedClassToReduce('');
+                }
+              }}
+              className="px-3.5 py-2 bg-rose-600 hover:bg-rose-700 disabled:bg-slate-200 disabled:text-slate-400 text-white text-xs font-bold rounded-xl transition cursor-pointer"
+            >
+              Hapus Kelas
+            </button>
+          </div>
+        </div>
+
+        {/* Bulk Clear Actions */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1">
+          {onClearAttendance && (
+            <button
+              type="button"
+              disabled={attendanceRecords.length === 0}
+              onClick={async () => {
+                if (window.confirm(`Kosongkan semua (${attendanceRecords.length}) catatan presensi di Cloud Database? Master data siswa tetap ada.`)) {
+                  await onClearAttendance();
                   showNotice('Seluruh riwayat presensi di Cloud Database telah dikosongkan.');
                 }
               }}
-              className="px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold rounded-xl shadow-sm transition active:scale-95 cursor-pointer whitespace-nowrap"
+              className="px-3 py-2.5 bg-rose-50 hover:bg-rose-100 disabled:opacity-40 text-rose-700 border border-rose-200 rounded-xl text-xs font-bold transition cursor-pointer"
             >
-              Kosongkan Log Presensi
+              Kosongkan Presensi ({attendanceRecords.length})
             </button>
-          </div>
-        )}
-
-        <div className="p-5 rounded-2xl bg-slate-50 border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div>
-            <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700 flex items-center gap-1.5">
-              <RotateCcw className="w-4 h-4 text-amber-600" />
-              <span>Pulihkan Database Awal (29 Santri XII 1)</span>
-            </h4>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Kembalikan master santri XII 1 SMA IT AL ITTIHAD dan kategori jadwal standar ke Cloud Database (log presensi tetap kosong).
-            </p>
-          </div>
+          )}
 
           <button
-            onClick={() => {
-              if (window.confirm('Pulihkan database ke data awal SMA IT AL ITTIHAD? Data upload/tambahan sebelumnya akan diganti data awal.')) {
-                onResetSystemData();
+            type="button"
+            disabled={students.length === 0}
+            onClick={async () => {
+              if (
+                window.confirm(
+                  `Hapus SEMUA (${students.length}) data siswa beserta log presensinya dari database?`
+                )
+              ) {
+                await onClearAllStudents();
+                showNotice('Seluruh data siswa telah dihapus dari database.');
               }
             }}
-            className="px-4 py-2 bg-slate-200 hover:bg-rose-600 hover:text-white text-slate-700 text-xs font-bold rounded-xl transition cursor-pointer"
+            className="px-3 py-2.5 bg-rose-600 hover:bg-rose-700 disabled:opacity-40 text-white rounded-xl text-xs font-bold transition cursor-pointer"
           >
-            Pulihkan Data Awal
+            Kosongkan Semua Siswa ({students.length})
+          </button>
+
+          <button
+            type="button"
+            onClick={async () => {
+              if (
+                window.confirm(
+                  'Muat ulang data awal 29 santri Kelas XII 1 dan kategori jadwal standar SMA IT AL ITTIHAD?'
+                )
+              ) {
+                await onResetSystemData();
+                showNotice('Database awal 29 santri XII 1 berhasil dimuat ke Cloud Database.');
+              }
+            }}
+            className="px-3 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1 cursor-pointer"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            <span>Pulihkan Awal</span>
           </button>
         </div>
       </div>

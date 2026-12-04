@@ -38,6 +38,7 @@ export function AttendanceTable({
   students,
   categories,
   currentUserId,
+  userRole,
   initialClassFilter = 'all',
   onAddRecord,
   onBulkImportRecords,
@@ -48,6 +49,7 @@ export function AttendanceTable({
   onClearAttendance,
   onOpenAbsentInput,
 }: AttendanceTableProps) {
+  const isSuperAdmin = userRole === 'super_admin';
   const todayStr = getLocalDateStr();
 
   const [dateFilter, setDateFilter] = useState<string>(todayStr);
@@ -177,7 +179,7 @@ export function AttendanceTable({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {selectedIds.size > 0 && (
+          {isSuperAdmin && selectedIds.size > 0 && (
             <button
               onClick={handleBulkDelete}
               className="flex items-center gap-1.5 px-3 py-2 bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs rounded-xl shadow-sm transition cursor-pointer"
@@ -187,7 +189,7 @@ export function AttendanceTable({
             </button>
           )}
 
-          {onClearAttendance && records.length > 0 && (
+          {isSuperAdmin && onClearAttendance && records.length > 0 && (
             <button
               onClick={() => {
                 if (window.confirm('Kosongkan semua riwayat presensi? Tindakan ini akan menghapus seluruh data presensi di cloud sehingga data kembali kosong.')) {
@@ -211,7 +213,7 @@ export function AttendanceTable({
             <span>Export Excel</span>
           </button>
 
-          {onBulkImportRecords && (
+          {isSuperAdmin && onBulkImportRecords && (
             <button
               onClick={() => setIsBulkImportOpen(true)}
               className="flex items-center gap-1.5 px-3.5 py-2 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 font-semibold text-xs rounded-xl border border-emerald-200 transition cursor-pointer"
@@ -221,7 +223,7 @@ export function AttendanceTable({
             </button>
           )}
 
-          {onOpenAbsentInput && (
+          {isSuperAdmin && onOpenAbsentInput && (
             <button
               type="button"
               onClick={onOpenAbsentInput}
@@ -232,13 +234,15 @@ export function AttendanceTable({
             </button>
           )}
 
-          <button
-            onClick={() => setIsManualModalOpen(true)}
-            className="flex items-center gap-1.5 px-4 py-2 bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-xs rounded-xl shadow-sm transition active:scale-95 cursor-pointer"
-          >
-            <Plus className="w-4 h-4" />
-            <span>Tambah Presensi Manual</span>
-          </button>
+          {isSuperAdmin && (
+            <button
+              onClick={() => setIsManualModalOpen(true)}
+              className="flex items-center gap-1.5 px-4 py-2 bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-xs rounded-xl shadow-sm transition active:scale-95 cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              <span>Tambah Presensi Manual</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -404,15 +408,17 @@ export function AttendanceTable({
           <table className="w-full text-left text-sm">
             <thead className="bg-slate-50/80 text-slate-700 text-xs font-bold uppercase tracking-wider border-b border-slate-200">
               <tr>
-                <th className="py-3.5 px-3 text-center w-10">
-                  <input
-                    type="checkbox"
-                    checked={allFilteredSelected}
-                    onChange={toggleSelectAllFiltered}
-                    className="w-4 h-4 accent-emerald-600 rounded cursor-pointer"
-                    title="Pilih semua baris tampil"
-                  />
-                </th>
+                {isSuperAdmin && (
+                  <th className="py-3.5 px-3 text-center w-10">
+                    <input
+                      type="checkbox"
+                      checked={allFilteredSelected}
+                      onChange={toggleSelectAllFiltered}
+                      className="w-4 h-4 accent-emerald-600 rounded cursor-pointer"
+                      title="Pilih semua baris tampil"
+                    />
+                  </th>
+                )}
                 <th className="py-3.5 px-3 text-center">No</th>
                 <th className="py-3.5 px-4">Nama Siswa & NIS</th>
                 <th className="py-3.5 px-4">Kelas</th>
@@ -420,20 +426,24 @@ export function AttendanceTable({
                 <th className="py-3.5 px-4">Waktu</th>
                 <th className="py-3.5 px-4 text-center">Status Kehadiran</th>
                 <th className="py-3.5 px-4">Keterangan</th>
-                <th className="py-3.5 px-4 text-center">Aksi & Notifikasi</th>
+                {isSuperAdmin && (
+                  <th className="py-3.5 px-4 text-center">Aksi & Notifikasi</th>
+                )}
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 text-slate-700">
               {filteredRecords.map((record, idx) => (
                 <tr key={record.id} className={`hover:bg-slate-50/70 transition ${selectedIds.has(record.id) ? 'bg-rose-50/40' : ''}`}>
-                  <td className="py-3 px-3 text-center">
-                    <input
-                      type="checkbox"
-                      checked={selectedIds.has(record.id)}
-                      onChange={() => toggleSelectOne(record.id)}
-                      className="w-4 h-4 accent-emerald-600 rounded cursor-pointer"
-                    />
-                  </td>
+                  {isSuperAdmin && (
+                    <td className="py-3 px-3 text-center">
+                      <input
+                        type="checkbox"
+                        checked={selectedIds.has(record.id)}
+                        onChange={() => toggleSelectOne(record.id)}
+                        className="w-4 h-4 accent-emerald-600 rounded cursor-pointer"
+                      />
+                    </td>
+                  )}
                   <td className="py-3 px-3 text-center text-xs font-mono text-slate-400">
                     {idx + 1}
                   </td>
@@ -468,27 +478,45 @@ export function AttendanceTable({
                     </span>
                   </td>
                   <td className="py-3 px-4 text-center">
-                    <select
-                      value={record.status}
-                      onChange={(e) => onUpdateStatus(record.id, e.target.value as AttendanceStatus)}
-                      className={`px-2.5 py-1 rounded-full text-xs font-bold capitalize border cursor-pointer focus:outline-none ${
-                        record.status === 'hadir'
-                          ? 'bg-emerald-100 text-emerald-800 border-emerald-200'
-                          : record.status === 'terlambat'
-                          ? 'bg-amber-100 text-amber-800 border-amber-200'
-                          : record.status === 'izin'
-                          ? 'bg-blue-100 text-blue-800 border-blue-200'
-                          : record.status === 'sakit'
-                          ? 'bg-purple-100 text-purple-800 border-purple-200'
-                          : 'bg-rose-100 text-rose-800 border-rose-200'
-                      }`}
-                    >
-                      <option value="hadir">Hadir</option>
-                      <option value="terlambat">Terlambat</option>
-                      <option value="izin">Izin</option>
-                      <option value="sakit">Sakit</option>
-                      <option value="alpa">Alpa</option>
-                    </select>
+                    {isSuperAdmin ? (
+                      <select
+                        value={record.status}
+                        onChange={(e) => onUpdateStatus(record.id, e.target.value as AttendanceStatus)}
+                        className={`px-2.5 py-1 rounded-full text-xs font-bold capitalize border cursor-pointer focus:outline-none ${
+                          record.status === 'hadir'
+                            ? 'bg-emerald-100 text-emerald-800 border-emerald-200'
+                            : record.status === 'terlambat'
+                            ? 'bg-amber-100 text-amber-800 border-amber-200'
+                            : record.status === 'izin'
+                            ? 'bg-blue-100 text-blue-800 border-blue-200'
+                            : record.status === 'sakit'
+                            ? 'bg-purple-100 text-purple-800 border-purple-200'
+                            : 'bg-rose-100 text-rose-800 border-rose-200'
+                        }`}
+                      >
+                        <option value="hadir">Hadir</option>
+                        <option value="terlambat">Terlambat</option>
+                        <option value="izin">Izin</option>
+                        <option value="sakit">Sakit</option>
+                        <option value="alpa">Alpa</option>
+                      </select>
+                    ) : (
+                      <span
+                        className={`inline-block px-2.5 py-1 rounded-full text-xs font-bold capitalize border ${
+                          record.status === 'hadir'
+                            ? 'bg-emerald-100 text-emerald-800 border-emerald-200'
+                            : record.status === 'terlambat'
+                            ? 'bg-amber-100 text-amber-800 border-amber-200'
+                            : record.status === 'izin'
+                            ? 'bg-blue-100 text-blue-800 border-blue-200'
+                            : record.status === 'sakit'
+                            ? 'bg-purple-100 text-purple-800 border-purple-200'
+                            : 'bg-rose-100 text-rose-800 border-rose-200'
+                        }`}
+                      >
+                        {record.status}
+                      </span>
+                    )}
                   </td>
                   <td className="py-3 px-4 text-xs text-slate-600 max-w-xs">
                     {record.notes ? (
@@ -497,37 +525,39 @@ export function AttendanceTable({
                       <span className="text-slate-400">-</span>
                     )}
                   </td>
-                  <td className="py-3 px-4 text-center">
-                    <div className="flex items-center justify-center gap-1.5">
-                      {record.status !== 'hadir' && (
-                        <button
-                          onClick={() => onSendWhatsApp(record)}
-                          title="Kirim Notifikasi WA ke Orang Tua"
-                          className="p-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 transition"
-                        >
-                          <Send className="w-3.5 h-3.5" />
-                        </button>
-                      )}
+                  {isSuperAdmin && (
+                    <td className="py-3 px-4 text-center">
+                      <div className="flex items-center justify-center gap-1.5">
+                        {record.status !== 'hadir' && (
+                          <button
+                            onClick={() => onSendWhatsApp(record)}
+                            title="Kirim Notifikasi WA ke Orang Tua"
+                            className="p-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 transition"
+                          >
+                            <Send className="w-3.5 h-3.5" />
+                          </button>
+                        )}
 
-                      <button
-                        onClick={() => {
-                          if (window.confirm('Hapus catatan presensi ini dari database?')) {
-                            onDeleteRecord(record.id);
-                          }
-                        }}
-                        title="Hapus Catatan"
-                        className="p-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 transition cursor-pointer"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  </td>
+                        <button
+                          onClick={() => {
+                            if (window.confirm('Hapus catatan presensi ini dari database?')) {
+                              onDeleteRecord(record.id);
+                            }
+                          }}
+                          title="Hapus Catatan"
+                          className="p-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 transition cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </td>
+                  )}
                 </tr>
               ))}
 
               {filteredRecords.length === 0 && (
                 <tr>
-                  <td colSpan={9} className="py-12 text-center text-slate-400">
+                  <td colSpan={isSuperAdmin ? 9 : 7} className="py-12 text-center text-slate-400">
                     <Calendar className="w-10 h-10 mx-auto mb-2 text-slate-300" />
                     <p className="font-medium text-sm">Tidak ada catatan presensi yang sesuai dengan filter.</p>
                   </td>

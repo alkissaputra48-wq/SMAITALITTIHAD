@@ -1,46 +1,58 @@
-import { useRef } from 'react';
-import { Student } from '../../types';
+import { useRef, useState } from 'react';
+import { LetterheadConfig, Student } from '../../types';
+import { ExportService } from '../../services/exportService';
 import { QrCodeView } from '../common/QrCodeView';
 import { SchoolLogo } from '../common/SchoolLogo';
-import { X, Printer, Download, Sparkles } from 'lucide-react';
+import { X, Printer, Download, Sparkles, Loader2 } from 'lucide-react';
 
 interface StudentIdCardModalProps {
   student: Student | null;
+  letterhead?: LetterheadConfig;
   onClose: () => void;
 }
 
-export function StudentIdCardModal({ student, onClose }: StudentIdCardModalProps) {
+export function StudentIdCardModal({ student, letterhead, onClose }: StudentIdCardModalProps) {
   const cardRef = useRef<HTMLDivElement | null>(null);
+  const [isExportingPdf, setIsExportingPdf] = useState(false);
 
   if (!student) return null;
+
+  const handleDownloadPdf = async () => {
+    setIsExportingPdf(true);
+    try {
+      await ExportService.exportStudentCardsPdf([student], letterhead);
+    } finally {
+      setIsExportingPdf(false);
+    }
+  };
 
   const handlePrint = () => {
     window.print();
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-fade-in">
-      <div className="relative w-full max-w-lg bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-fade-in print:static print:bg-white print:p-0">
+      <div className="relative w-full max-w-lg bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden print:shadow-none print:border-0">
         {/* Header */}
-        <div className="flex items-center justify-between px-6 py-4 border-b border-slate-100 bg-slate-50">
+        <div className="flex items-center justify-between px-6 py-4 border-b border-slate-100 bg-slate-50 print:hidden">
           <div className="flex items-center gap-2">
             <Sparkles className="w-5 h-5 text-emerald-600" />
             <h3 className="font-bold text-slate-800 text-lg">Kartu Presensi Siswa (QR Card)</h3>
           </div>
           <button
             onClick={onClose}
-            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-200 transition-colors"
+            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-200 transition-colors cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
         {/* Card Canvas */}
-        <div className="p-6 flex flex-col items-center justify-center bg-slate-100/70">
+        <div className="p-6 flex flex-col items-center justify-center bg-slate-100/70 print:bg-white print:p-0">
           <div
             ref={cardRef}
             id="printable-student-card"
-            className="w-[340px] h-[520px] rounded-2xl bg-gradient-to-b from-emerald-800 via-emerald-900 to-teal-950 text-white p-5 shadow-2xl relative overflow-hidden flex flex-col justify-between border-2 border-amber-400/50"
+            className="w-[340px] h-[520px] rounded-2xl bg-gradient-to-b from-emerald-800 via-emerald-900 to-teal-950 text-white p-5 shadow-2xl relative overflow-hidden flex flex-col justify-between border-2 border-amber-400/50 print:shadow-none"
           >
             {/* Background Islamic Geometric Watermark */}
             <div className="absolute -right-16 -top-16 w-56 h-56 rounded-full border-[20px] border-emerald-600/20 pointer-events-none" />
@@ -52,13 +64,13 @@ export function StudentIdCardModal({ student, onClose }: StudentIdCardModalProps
                 <SchoolLogo size="sm" />
                 <div className="text-left">
                   <h4 className="text-xs uppercase font-extrabold tracking-wider text-amber-300">
-                    SMA IT AL ITTIHAD
+                    {letterhead?.schoolName || 'SMA IT AL ITTIHAD'}
                   </h4>
                   <p className="text-[10px] text-emerald-200 font-medium">PEKANBARU - RIAU</p>
                 </div>
               </div>
               <p className="text-[9px] text-emerald-300/90 font-mono tracking-widest mt-1">
-                KARTU TANDA SISWA & PRESENSI DIGITAL
+                KARTU TANDA SISWA &amp; PRESENSI DIGITAL
               </p>
             </div>
 
@@ -97,33 +109,48 @@ export function StudentIdCardModal({ student, onClose }: StudentIdCardModalProps
                 {student.qrCodeData}
               </p>
               <p className="text-[8px] text-slate-500 mt-0.5">
-                Scan saat kedatangan, sholat berjamaah & kepulangan
+                Scan saat kedatangan, sholat berjamaah &amp; kepulangan
               </p>
             </div>
 
             {/* Footer motto */}
             <div className="text-center text-[9px] text-emerald-300/80 pt-2 border-t border-emerald-800/80">
-              <p>Motto: Alquran Akhlak Prestasi</p>
+              <p>Motto: {letterhead?.motto || 'Alquran Akhlak Prestasi'}</p>
             </div>
           </div>
         </div>
 
         {/* Action Buttons */}
-        <div className="p-4 bg-white border-t border-slate-100 flex items-center justify-between gap-3">
+        <div className="p-4 bg-white border-t border-slate-100 flex flex-wrap items-center justify-between gap-3 print:hidden">
           <p className="text-xs text-slate-500">
-            Cetak kartu fisik untuk dipasang pada tali lanyard siswa.
+            Unduh PDF ukuran rapi A4 atau cetak langsung.
           </p>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
-              onClick={handlePrint}
-              className="flex items-center gap-2 px-4 py-2 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl text-sm font-semibold transition-all shadow-sm shadow-emerald-700/20 active:scale-95"
+              type="button"
+              onClick={handleDownloadPdf}
+              disabled={isExportingPdf}
+              className="flex items-center gap-2 px-4 py-2 bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 text-white rounded-xl text-xs font-bold transition-all shadow-sm shadow-emerald-700/20 active:scale-95 cursor-pointer"
             >
-              <Printer className="w-4 h-4" />
-              <span>Cetak Kartu</span>
+              {isExportingPdf ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <Download className="w-4 h-4" />
+              )}
+              <span>Download PDF (A4)</span>
             </button>
             <button
+              type="button"
+              onClick={handlePrint}
+              className="flex items-center gap-1.5 px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-xl text-xs font-semibold transition-all cursor-pointer"
+            >
+              <Printer className="w-4 h-4" />
+              <span>Cetak</span>
+            </button>
+            <button
+              type="button"
               onClick={onClose}
-              className="px-4 py-2 border border-slate-200 text-slate-700 hover:bg-slate-50 rounded-xl text-sm font-medium transition-colors"
+              className="px-3.5 py-2 border border-slate-200 text-slate-700 hover:bg-slate-50 rounded-xl text-xs font-medium transition-colors cursor-pointer"
             >
               Tutup
             </button>

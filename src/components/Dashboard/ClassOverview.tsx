@@ -11,6 +11,8 @@ import {
   CheckCircle,
   HelpCircle,
   UserMinus,
+  ArrowLeftRight,
+  UserCheck,
 } from 'lucide-react';
 
 interface ClassOverviewProps {
@@ -56,6 +58,8 @@ export function ClassOverview({
   const [expandedClass, setExpandedClass] = useState<string>(
     classes.includes('XII 1') ? 'XII 1' : classes[0] || ''
   );
+  // Toggle between 'hadir' (rekap nama siswa yang hadir) and 'tidak_hadir' (belum absen, izin, sakit, alpa)
+  const [listViewMode, setListViewMode] = useState<'hadir' | 'tidak_hadir'>('hadir');
 
   useEffect(() => {
     if (externalCategoryId) {
@@ -71,7 +75,9 @@ export function ClassOverview({
   // Compute per-class breakdown cleanly
   const classBreakdown = useMemo(() => {
     return classes.map((cls) => {
-      const classStudents = students.filter((s) => s.classId === cls && s.status === 'aktif');
+      const classStudents = students
+        .filter((s) => s.classId === cls && s.status === 'aktif')
+        .sort((a, b) => a.name.localeCompare(b.name));
       const totalInClass = classStudents.length;
 
       const studentIds = new Set(classStudents.map((s) => s.id));
@@ -87,6 +93,7 @@ export function ClassOverview({
       const alpaStudents: { student: Student; record: AttendanceRecord }[] = [];
       const terlambatStudents: { student: Student; record: AttendanceRecord }[] = [];
       const hadirStudents: { student: Student; record: AttendanceRecord }[] = [];
+      const presentCombinedStudents: { student: Student; record: AttendanceRecord; allRecords: AttendanceRecord[] }[] = [];
       const belumAbsenStudents: { student: Student }[] = [];
 
       classStudents.forEach((student) => {
@@ -106,19 +113,27 @@ export function ClassOverview({
         if (alpaRec) alpaStudents.push({ student, record: alpaRec });
         if (terlambatRec) terlambatStudents.push({ student, record: terlambatRec });
         if (hadirRec) hadirStudents.push({ student, record: hadirRec });
+
+        const presentRecs = studentRecs.filter(
+          (r) => r.status === 'hadir' || r.status === 'terlambat'
+        );
+        if (presentRecs.length > 0) {
+          presentCombinedStudents.push({
+            student,
+            record: hadirRec || terlambatRec || presentRecs[0],
+            allRecords: presentRecs,
+          });
+        }
       });
 
-      const presentStudentIds = new Set([
-        ...hadirStudents.map((x) => x.student.id),
-        ...terlambatStudents.map((x) => x.student.id),
-      ]);
-      const totalPresent = presentStudentIds.size;
+      const totalPresent = presentCombinedStudents.length;
       const percentage = totalInClass > 0 ? Math.round((totalPresent / totalInClass) * 100) : 0;
 
       return {
         cls,
         totalInClass,
         totalPresent,
+        presentCombinedStudents,
         belumAbsenStudents,
         sakitStudents,
         izinStudents,
@@ -128,6 +143,10 @@ export function ClassOverview({
       };
     });
   }, [classes, students, attendanceRecords, todayDateStr, activeCategoryId]);
+
+  const toggleViewMode = () => {
+    setListViewMode((prev) => (prev === 'hadir' ? 'tidak_hadir' : 'hadir'));
+  };
 
   return (
     <div className="bg-white rounded-2xl border border-slate-200/90 shadow-sm p-5 space-y-4">
@@ -140,11 +159,28 @@ export function ClassOverview({
             Monitoring Total Hadir &amp; Belum Absen per Kelas
           </h3>
           <p className="text-xs text-slate-500">
-            Rekap jumlah siswa Hadir, Belum Absen, Izin, Sakit, dan Alpa hari ini per kelas.
+            Rekap nama siswa yang hadir dan yang belum absen / kendala hari ini per kelas.
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={toggleViewMode}
+            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold border transition cursor-pointer whitespace-nowrap ${
+              listViewMode === 'hadir'
+                ? 'bg-emerald-700 hover:bg-emerald-800 text-white border-emerald-700 shadow-xs'
+                : 'bg-amber-600 hover:bg-amber-700 text-white border-amber-600 shadow-xs'
+            }`}
+          >
+            <ArrowLeftRight className="w-3.5 h-3.5" />
+            <span>
+              {listViewMode === 'hadir'
+                ? 'Tampilkan: Hadir (Tukar ke Tidak Hadir)'
+                : 'Tampilkan: Tidak Hadir (Tukar ke Hadir)'}
+            </span>
+          </button>
+
           {categories.length > 0 && (
             <select
               value={activeCategoryId}
@@ -192,7 +228,9 @@ export function ClassOverview({
                 <tr
                   key={`tbl-${item.cls}`}
                   onClick={() => setExpandedClass(expandedClass === item.cls ? '' : item.cls)}
-                  className="hover:bg-slate-50 cursor-pointer transition"
+                  className={`hover:bg-slate-50 cursor-pointer transition ${
+                    expandedClass === item.cls ? 'bg-emerald-50/40' : ''
+                  }`}
                 >
                   <td className="py-2 px-3 font-bold text-slate-900">Kelas {item.cls}</td>
                   <td className="py-2 px-2.5 text-right font-mono text-slate-700">
@@ -227,6 +265,7 @@ export function ClassOverview({
             cls,
             totalInClass,
             totalPresent,
+            presentCombinedStudents,
             belumAbsenStudents,
             sakitStudents,
             izinStudents,
@@ -342,197 +381,295 @@ export function ClassOverview({
                     />
                   </div>
 
-                  {/* Belum Absen List with Quick Izin / Sakit / Alpa actions */}
-                  {belumAbsenStudents.length > 0 && (
+                  {/* Per-card Swap Bar */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 px-3 py-2 rounded-xl border border-slate-200/80">
+                    <div className="flex items-center gap-2 text-xs font-bold text-slate-800">
+                      {listViewMode === 'hadir' ? (
+                        <>
+                          <UserCheck className="w-4 h-4 text-emerald-600" />
+                          <span>
+                            Daftar Siswa Hadir Kelas {cls} ({presentCombinedStudents.length} Siswa)
+                          </span>
+                        </>
+                      ) : (
+                        <>
+                          <UserX className="w-4 h-4 text-amber-600" />
+                          <span>
+                            Daftar Belum Absen &amp; Izin/Sakit/Alpa Kelas {cls} ({belumAbsenStudents.length + totalIssues} Siswa)
+                          </span>
+                        </>
+                      )}
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={toggleViewMode}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white hover:bg-emerald-50 text-emerald-800 border border-emerald-200 text-[11px] font-bold transition cursor-pointer"
+                    >
+                      <ArrowLeftRight className="w-3 h-3" />
+                      <span>
+                        {listViewMode === 'hadir'
+                          ? `Tukar ke Tidak Hadir (${belumAbsenStudents.length + totalIssues})`
+                          : `Tukar ke Daftar Hadir (${presentCombinedStudents.length})`}
+                      </span>
+                    </button>
+                  </div>
+
+                  {/* MODE 1: Daftar Nama Siswa yang HADIR */}
+                  {listViewMode === 'hadir' && (
                     <div className="space-y-1.5">
-                      <div className="flex items-center justify-between">
-                        <p className="text-[11px] font-bold text-amber-800 uppercase tracking-wider">
-                          Belum Absen ({belumAbsenStudents.length} Siswa)
-                        </p>
-                        {onOpenAbsentInput && (
-                          <button
-                            type="button"
-                            onClick={() => onOpenAbsentInput(cls)}
-                            className="text-[11px] font-bold text-emerald-700 hover:underline cursor-pointer"
-                          >
-                            Buka Menu Input Kelas {cls} →
-                          </button>
-                        )}
-                      </div>
+                      {presentCombinedStudents.length === 0 ? (
+                        <div className="p-4 text-center text-xs text-slate-400 border border-dashed border-slate-200 rounded-xl">
+                          Belum ada siswa yang hadir pada sesi ini.
+                        </div>
+                      ) : (
+                        <div className="max-h-64 overflow-y-auto divide-y divide-slate-100 border border-emerald-200/80 rounded-xl">
+                          {presentCombinedStudents.map(({ student, record, allRecords }, index) => {
+                            const isLate = record.status === 'terlambat';
+                            const sessionsSummary =
+                              activeCategoryId === 'all'
+                                ? allRecords.map((r) => r.categoryName).join(', ')
+                                : record.categoryName;
 
-                      <div className="max-h-48 overflow-y-auto divide-y divide-slate-100 border border-slate-200 rounded-xl">
-                        {belumAbsenStudents.map(({ student }) => (
-                          <div
-                            key={student.id}
-                            className="px-3 py-2 flex items-center justify-between gap-2 text-xs hover:bg-slate-50"
-                          >
-                            <div className="min-w-0">
-                              <p className="font-semibold text-slate-800 truncate">{student.name}</p>
-                              <p className="text-[10px] font-mono text-slate-400">NIS: {student.nis}</p>
-                            </div>
+                            return (
+                              <div
+                                key={student.id}
+                                className="px-3 py-2 flex items-center justify-between gap-2 text-xs hover:bg-emerald-50/40"
+                              >
+                                <div className="flex items-center gap-2.5 min-w-0">
+                                  <span className="w-5 h-5 rounded-md bg-emerald-100 text-emerald-800 font-mono text-[10px] font-bold flex items-center justify-center shrink-0">
+                                    {index + 1}
+                                  </span>
+                                  <div className="min-w-0">
+                                    <p className="font-bold text-slate-800 truncate">{student.name}</p>
+                                    <p className="text-[10px] text-slate-500 truncate">
+                                      NIS: <span className="font-mono">{student.nis}</span> · {sessionsSummary}
+                                    </p>
+                                  </div>
+                                </div>
 
-                            {onQuickMarkAbsent && (
-                              <div className="flex items-center gap-1 shrink-0">
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    onQuickMarkAbsent(
-                                      student,
-                                      'izin',
-                                      activeCategoryId !== 'all' ? activeCategoryId : undefined
-                                    )
-                                  }
-                                  className="px-2 py-1 rounded bg-blue-50 hover:bg-blue-600 text-blue-700 hover:text-white text-[11px] font-bold transition cursor-pointer"
-                                >
-                                  Izin
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    onQuickMarkAbsent(
-                                      student,
-                                      'sakit',
-                                      activeCategoryId !== 'all' ? activeCategoryId : undefined
-                                    )
-                                  }
-                                  className="px-2 py-1 rounded bg-purple-50 hover:bg-purple-600 text-purple-700 hover:text-white text-[11px] font-bold transition cursor-pointer"
-                                >
-                                  Sakit
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    onQuickMarkAbsent(
-                                      student,
-                                      'alpa',
-                                      activeCategoryId !== 'all' ? activeCategoryId : undefined
-                                    )
-                                  }
-                                  className="px-2 py-1 rounded bg-rose-50 hover:bg-rose-600 text-rose-700 hover:text-white text-[11px] font-bold transition cursor-pointer"
-                                >
-                                  Alpa
-                                </button>
+                                <div className="flex items-center gap-2 shrink-0">
+                                  <span className="text-[11px] font-mono text-slate-600">
+                                    {record.time} WIB
+                                  </span>
+                                  <span
+                                    className={`px-2 py-0.5 rounded-md text-[10px] font-bold uppercase ${
+                                      isLate
+                                        ? 'bg-amber-100 text-amber-800'
+                                        : 'bg-emerald-100 text-emerald-800'
+                                    }`}
+                                  >
+                                    {isLate ? 'Terlambat' : 'Hadir'}
+                                  </span>
+                                </div>
                               </div>
-                            )}
-                          </div>
-                        ))}
-                      </div>
+                            );
+                          })}
+                        </div>
+                      )}
                     </div>
                   )}
 
-                  {/* Recorded Sakit, Izin, Alpa, Terlambat */}
-                  {(totalIssues > 0 || terlambatStudents.length > 0) && (
-                    <div className="space-y-2">
-                      <p className="text-[11px] font-bold text-slate-500 uppercase tracking-wider">
-                        Tercatat Sakit, Izin, Alpa &amp; Terlambat:
-                      </p>
-
-                      {sakitStudents.map(({ student, record }) => (
-                        <div
-                          key={student.id}
-                          className="p-2.5 rounded-xl bg-purple-50/70 border border-purple-200/70 flex items-center justify-between text-xs"
-                        >
-                          <div className="flex items-center gap-2.5">
-                            <div className="p-1.5 rounded-lg bg-purple-600 text-white">
-                              <HeartPulse className="w-3.5 h-3.5" />
-                            </div>
-                            <div>
-                              <p className="font-bold text-slate-900">{student.name}</p>
-                              <p className="text-[11px] text-purple-900 font-medium">
-                                NIS: {student.nis} · <b>SAKIT:</b> {record.notes || 'Surat dokter terlampir'}
-                              </p>
-                            </div>
+                  {/* MODE 2: Daftar TIDAK HADIR (Belum Absen + Sakit / Izin / Alpa) */}
+                  {listViewMode === 'tidak_hadir' && (
+                    <div className="space-y-3">
+                      {belumAbsenStudents.length > 0 && (
+                        <div className="space-y-1.5">
+                          <div className="flex items-center justify-between">
+                            <p className="text-[11px] font-bold text-amber-800 uppercase tracking-wider">
+                              Belum Absen ({belumAbsenStudents.length} Siswa)
+                            </p>
+                            {onOpenAbsentInput && (
+                              <button
+                                type="button"
+                                onClick={() => onOpenAbsentInput(cls)}
+                                className="text-[11px] font-bold text-emerald-700 hover:underline cursor-pointer"
+                              >
+                                Buka Menu Input Kelas {cls} →
+                              </button>
+                            )}
                           </div>
 
-                          {onSendWhatsApp && (
-                            <button
-                              type="button"
-                              onClick={() => onSendWhatsApp(record)}
-                              title="Kirim Pesan WhatsApp ke Wali"
-                              className="p-1.5 rounded-lg bg-white hover:bg-purple-100 text-purple-700 border border-purple-200 shadow-xs cursor-pointer"
+                          <div className="max-h-48 overflow-y-auto divide-y divide-slate-100 border border-slate-200 rounded-xl">
+                            {belumAbsenStudents.map(({ student }) => (
+                              <div
+                                key={student.id}
+                                className="px-3 py-2 flex items-center justify-between gap-2 text-xs hover:bg-slate-50"
+                              >
+                                <div className="min-w-0">
+                                  <p className="font-semibold text-slate-800 truncate">{student.name}</p>
+                                  <p className="text-[10px] font-mono text-slate-400">NIS: {student.nis}</p>
+                                </div>
+
+                                {onQuickMarkAbsent && (
+                                  <div className="flex items-center gap-1 shrink-0">
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        onQuickMarkAbsent(
+                                          student,
+                                          'izin',
+                                          activeCategoryId !== 'all' ? activeCategoryId : undefined
+                                        )
+                                      }
+                                      className="px-2 py-1 rounded bg-blue-50 hover:bg-blue-600 text-blue-700 hover:text-white text-[11px] font-bold transition cursor-pointer"
+                                    >
+                                      Izin
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        onQuickMarkAbsent(
+                                          student,
+                                          'sakit',
+                                          activeCategoryId !== 'all' ? activeCategoryId : undefined
+                                        )
+                                      }
+                                      className="px-2 py-1 rounded bg-purple-50 hover:bg-purple-600 text-purple-700 hover:text-white text-[11px] font-bold transition cursor-pointer"
+                                    >
+                                      Sakit
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        onQuickMarkAbsent(
+                                          student,
+                                          'alpa',
+                                          activeCategoryId !== 'all' ? activeCategoryId : undefined
+                                        )
+                                      }
+                                      className="px-2 py-1 rounded bg-rose-50 hover:bg-rose-600 text-rose-700 hover:text-white text-[11px] font-bold transition cursor-pointer"
+                                    >
+                                      Alpa
+                                    </button>
+                                  </div>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                      {(totalIssues > 0 || terlambatStudents.length > 0) && (
+                        <div className="space-y-2">
+                          <p className="text-[11px] font-bold text-slate-500 uppercase tracking-wider">
+                            Tercatat Sakit, Izin, Alpa &amp; Terlambat:
+                          </p>
+
+                          {sakitStudents.map(({ student, record }) => (
+                            <div
+                              key={student.id}
+                              className="p-2.5 rounded-xl bg-purple-50/70 border border-purple-200/70 flex items-center justify-between text-xs"
                             >
-                              <Send className="w-3.5 h-3.5" />
-                            </button>
-                          )}
-                        </div>
-                      ))}
+                              <div className="flex items-center gap-2.5">
+                                <div className="p-1.5 rounded-lg bg-purple-600 text-white">
+                                  <HeartPulse className="w-3.5 h-3.5" />
+                                </div>
+                                <div>
+                                  <p className="font-bold text-slate-900">{student.name}</p>
+                                  <p className="text-[11px] text-purple-900 font-medium">
+                                    NIS: {student.nis} · <b>SAKIT:</b> {record.notes || 'Surat dokter terlampir'}
+                                  </p>
+                                </div>
+                              </div>
 
-                      {izinStudents.map(({ student, record }) => (
-                        <div
-                          key={student.id}
-                          className="p-2.5 rounded-xl bg-blue-50/70 border border-blue-200/70 flex items-center justify-between text-xs"
-                        >
-                          <div className="flex items-center gap-2.5">
-                            <div className="p-1.5 rounded-lg bg-blue-600 text-white">
-                              <HelpCircle className="w-3.5 h-3.5" />
+                              {onSendWhatsApp && (
+                                <button
+                                  type="button"
+                                  onClick={() => onSendWhatsApp(record)}
+                                  title="Kirim Pesan WhatsApp ke Wali"
+                                  className="p-1.5 rounded-lg bg-white hover:bg-purple-100 text-purple-700 border border-purple-200 shadow-xs cursor-pointer"
+                                >
+                                  <Send className="w-3.5 h-3.5" />
+                                </button>
+                              )}
                             </div>
-                            <div>
-                              <p className="font-bold text-slate-900">{student.name}</p>
-                              <p className="text-[11px] text-blue-900 font-medium">
-                                NIS: {student.nis} · <b>IZIN:</b> {record.notes || 'Keperluan keluarga'}
-                              </p>
-                            </div>
-                          </div>
+                          ))}
 
-                          {onSendWhatsApp && (
-                            <button
-                              type="button"
-                              onClick={() => onSendWhatsApp(record)}
-                              title="Kirim Pesan WhatsApp ke Wali"
-                              className="p-1.5 rounded-lg bg-white hover:bg-blue-100 text-blue-700 border border-blue-200 shadow-xs cursor-pointer"
+                          {izinStudents.map(({ student, record }) => (
+                            <div
+                              key={student.id}
+                              className="p-2.5 rounded-xl bg-blue-50/70 border border-blue-200/70 flex items-center justify-between text-xs"
                             >
-                              <Send className="w-3.5 h-3.5" />
-                            </button>
-                          )}
-                        </div>
-                      ))}
+                              <div className="flex items-center gap-2.5">
+                                <div className="p-1.5 rounded-lg bg-blue-600 text-white">
+                                  <HelpCircle className="w-3.5 h-3.5" />
+                                </div>
+                                <div>
+                                  <p className="font-bold text-slate-900">{student.name}</p>
+                                  <p className="text-[11px] text-blue-900 font-medium">
+                                    NIS: {student.nis} · <b>IZIN:</b> {record.notes || 'Keperluan keluarga'}
+                                  </p>
+                                </div>
+                              </div>
 
-                      {alpaStudents.map(({ student, record }) => (
-                        <div
-                          key={student.id}
-                          className="p-2.5 rounded-xl bg-rose-50/70 border border-rose-200/70 flex items-center justify-between text-xs"
-                        >
-                          <div className="flex items-center gap-2.5">
-                            <div className="p-1.5 rounded-lg bg-rose-600 text-white">
-                              <UserX className="w-3.5 h-3.5" />
+                              {onSendWhatsApp && (
+                                <button
+                                  type="button"
+                                  onClick={() => onSendWhatsApp(record)}
+                                  title="Kirim Pesan WhatsApp ke Wali"
+                                  className="p-1.5 rounded-lg bg-white hover:bg-blue-100 text-blue-700 border border-blue-200 shadow-xs cursor-pointer"
+                                >
+                                  <Send className="w-3.5 h-3.5" />
+                                </button>
+                              )}
                             </div>
-                            <div>
-                              <p className="font-bold text-slate-900">{student.name}</p>
-                              <p className="text-[11px] text-rose-900 font-medium">
-                                NIS: {student.nis} · <b>ALPA:</b> {record.notes || 'Tanpa keterangan'}
-                              </p>
-                            </div>
-                          </div>
+                          ))}
 
-                          {onSendWhatsApp && (
-                            <button
-                              type="button"
-                              onClick={() => onSendWhatsApp(record)}
-                              title="Kirim Pesan WhatsApp ke Wali"
-                              className="p-1.5 rounded-lg bg-white hover:bg-rose-100 text-rose-700 border border-rose-200 shadow-xs cursor-pointer"
+                          {alpaStudents.map(({ student, record }) => (
+                            <div
+                              key={student.id}
+                              className="p-2.5 rounded-xl bg-rose-50/70 border border-rose-200/70 flex items-center justify-between text-xs"
                             >
-                              <Send className="w-3.5 h-3.5" />
-                            </button>
-                          )}
-                        </div>
-                      ))}
+                              <div className="flex items-center gap-2.5">
+                                <div className="p-1.5 rounded-lg bg-rose-600 text-white">
+                                  <UserX className="w-3.5 h-3.5" />
+                                </div>
+                                <div>
+                                  <p className="font-bold text-slate-900">{student.name}</p>
+                                  <p className="text-[11px] text-rose-900 font-medium">
+                                    NIS: {student.nis} · <b>ALPA:</b> {record.notes || 'Tanpa keterangan'}
+                                  </p>
+                                </div>
+                              </div>
 
-                      {terlambatStudents.map(({ student, record }) => (
-                        <div
-                          key={student.id}
-                          className="p-2 rounded-xl bg-amber-50/60 border border-amber-200/60 flex items-center justify-between text-xs"
-                        >
-                          <div className="flex items-center gap-2">
-                            <Clock className="w-3.5 h-3.5 text-amber-600 flex-shrink-0" />
-                            <div>
-                              <span className="font-bold text-slate-800">{student.name}</span>
-                              <span className="text-[11px] text-amber-800 ml-1.5">
-                                (Tiba {record.time} WIB - {record.notes || 'Terlambat'})
-                              </span>
+                              {onSendWhatsApp && (
+                                <button
+                                  type="button"
+                                  onClick={() => onSendWhatsApp(record)}
+                                  title="Kirim Pesan WhatsApp ke Wali"
+                                  className="p-1.5 rounded-lg bg-white hover:bg-rose-100 text-rose-700 border border-rose-200 shadow-xs cursor-pointer"
+                                >
+                                  <Send className="w-3.5 h-3.5" />
+                                </button>
+                              )}
                             </div>
-                          </div>
+                          ))}
+
+                          {terlambatStudents.map(({ student, record }) => (
+                            <div
+                              key={student.id}
+                              className="p-2 rounded-xl bg-amber-50/60 border border-amber-200/60 flex items-center justify-between text-xs"
+                            >
+                              <div className="flex items-center gap-2">
+                                <Clock className="w-3.5 h-3.5 text-amber-600 flex-shrink-0" />
+                                <div>
+                                  <span className="font-bold text-slate-800">{student.name}</span>
+                                  <span className="text-[11px] text-amber-800 ml-1.5">
+                                    (Tiba {record.time} WIB - {record.notes || 'Terlambat'})
+                                  </span>
+                                </div>
+                              </div>
+                            </div>
+                          ))}
                         </div>
-                      ))}
+                      )}
+
+                      {belumAbsenStudents.length === 0 && totalIssues === 0 && terlambatStudents.length === 0 && (
+                        <div className="p-4 text-center text-xs text-emerald-700 font-semibold bg-emerald-50/50 border border-emerald-200 rounded-xl">
+                          Semua siswa di kelas {cls} sudah hadir tepat waktu.
+                        </div>
+                      )}
                     </div>
                   )}
 

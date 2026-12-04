@@ -1,8 +1,10 @@
-import React, { useState } from 'react';
-import { User } from '../../types';
+import React, { useState, useEffect } from 'react';
+import { User, UserRole } from '../../types';
 import { SchoolLogo } from '../common/SchoolLogo';
-import { hashPassword } from '../../services/crypto';
+import { hashPassword, sanitizeDocId } from '../../services/crypto';
 import { DEFAULT_USERS } from '../../services/storage';
+import { DEFAULT_REGULAR_ADMIN_MENUS, DEFAULT_WALAS_MENUS } from '../../utils/permissions';
+import { getLocalDateStr } from '../../utils/dateUtils';
 import {
   Lock,
   User as UserIcon,
@@ -13,6 +15,11 @@ import {
   EyeOff,
   Database,
   Loader2,
+  UserPlus,
+  Mail,
+  CheckCircle,
+  Maximize2,
+  Minimize2,
 } from 'lucide-react';
 
 const PRIMARY_ADMIN_EMAIL = 'alkis.saputra48@guru.sma.belajar.id';
@@ -20,8 +27,10 @@ const PRIMARY_ALKIS_DIGEST = '1485345f298cbc9e7381a18f4d08710fd30e67da5f0613d713
 
 interface LoginModalProps {
   onLoginSuccess: (user: User, driveToken?: string) => void;
+  onRegisterUser?: (user: User) => Promise<void> | void;
   onGoogleAdminLogin?: () => Promise<{ email: string; accessToken: string } | null>;
   users: User[];
+  availableClasses?: string[];
   isDbSyncing?: boolean;
   schoolName?: string;
   yayasanName?: string;
@@ -30,32 +39,82 @@ interface LoginModalProps {
 
 export function LoginModal({
   onLoginSuccess,
+  onRegisterUser,
   onGoogleAdminLogin,
   users,
+  availableClasses = [],
   isDbSyncing = false,
   schoolName = 'SMA IT AL ITTIHAD',
   yayasanName = 'YAYASAN KESATUAN PENDIDIKAN ISLAM AL ITTIHAD',
-  motto = 'Alquran Akhlak Prestasi',
 }: LoginModalProps) {
+  const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
+
+  // Login states
   const [usernameOrEmail, setUsernameOrEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isGoogleLoading, setIsGoogleLoading] = useState(false);
+
+  // Registration states
+  const [regName, setRegName] = useState('');
+  const [regEmail, setRegEmail] = useState('');
+  const [regUsername, setRegUsername] = useState('');
+  const [regPassword, setRegPassword] = useState('');
+  const [regConfirmPassword, setRegConfirmPassword] = useState('');
+  const [regRole, setRegRole] = useState<UserRole>('guru');
+  const [regClassId, setRegClassId] = useState(availableClasses[0] || '');
+  const [regCustomClass, setRegCustomClass] = useState('');
+  const [showRegPassword, setShowRegPassword] = useState(false);
+
+  // Feedback states
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [successMsg, setSuccessMsg] = useState<string | null>(null);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+
+  useEffect(() => {
+    const syncFs = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    syncFs();
+    document.addEventListener('fullscreenchange', syncFs);
+    return () => document.removeEventListener('fullscreenchange', syncFs);
+  }, []);
+
+  const tryEnterFullscreen = async () => {
+    try {
+      if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
+        await document.documentElement.requestFullscreen();
+      }
+    } catch {
+      // Ignore if blocked by iframe/browser policy
+    }
+  };
+
+  const handleToggleFullscreen = async () => {
+    try {
+      if (!document.fullscreenElement) {
+        await document.documentElement.requestFullscreen();
+      } else {
+        await document.exitFullscreen();
+      }
+    } catch {
+      // Ignore browser fullscreen restriction
+    }
+  };
 
   const isAuthorizedAdmin = (u: User) =>
     u.role === 'super_admin' ||
-    u.isAdmin === true ||
+    (u.isAdmin === true && u.approvalStatus !== 'pending' && u.approvalStatus !== 'rejected') ||
     u.email?.toLowerCase() === PRIMARY_ADMIN_EMAIL;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
+    setSuccessMsg(null);
+    void tryEnterFullscreen();
 
     const trimmedInput = usernameOrEmail.trim().toLowerCase();
     if (!trimmedInput || !password) {
-      setErrorMsg('Masukkan username / email dan kata sandi Admin terlebih dahulu.');
+      setErrorMsg('Masukkan email / username dan kata sandi terlebih dahulu.');
       return;
     }
 
@@ -73,12 +132,24 @@ export function LoginModal({
       }
 
       if (!matched) {
-        setErrorMsg('Akun tidak ditemukan dalam database Admin.');
+        setErrorMsg('Akun tidak ditemukan. Silakan periksa email/username atau daftar akun baru.');
+        return;
+      }
+
+      if (matched.approvalStatus === 'pending') {
+        setErrorMsg(
+          'Akun Anda sedang menunggu persetujuan (ACC) dari Super Admin. Silakan hubungi Super Admin.'
+        );
+        return;
+      }
+
+      if (matched.approvalStatus === 'rejected') {
+        setErrorMsg('Permintaan pendaftaran akun ini telah ditolak oleh Super Admin.');
         return;
       }
 
       if (!isAuthorizedAdmin(matched)) {
-        setErrorMsg('Akses ditolak: Portal ini khusus untuk Admin yang berwenang.');
+        setErrorMsg('Akun ini belum diaktifkan atau belum mendapat ACC dari Super Admin.');
         return;
       }
 
@@ -89,13 +160,14 @@ export function LoginModal({
       const expectedHash = matched.passwordHash || (isPrimaryAlkis ? PRIMARY_ALKIS_DIGEST : '');
 
       if (!expectedHash || enteredHash !== expectedHash) {
-        setErrorMsg('Username/email atau kata sandi Admin tidak sesuai.');
+        setErrorMsg('Email/username atau kata sandi tidak sesuai.');
         return;
       }
 
       onLoginSuccess({
         ...matched,
         isAdmin: true,
+        approvalStatus: 'approved',
         email: matched.email || (isPrimaryAlkis ? PRIMARY_ADMIN_EMAIL : undefined),
         lastLoginAt: new Date().toISOString(),
       });
@@ -107,9 +179,125 @@ export function LoginModal({
     }
   };
 
+  const handleRegisterSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    void tryEnterFullscreen();
+
+    const cleanName = regName.trim();
+    const cleanEmail = regEmail.trim().toLowerCase();
+    const derivedUsername =
+      (regUsername.trim() || cleanEmail.split('@')[0] || '')
+        .toLowerCase()
+        .replace(/[^a-z0-9._-]/g, '');
+
+    if (!cleanName || !cleanEmail || !regPassword) {
+      setErrorMsg('Lengkapi Nama Lengkap, Email, dan Kata Sandi untuk mendaftar.');
+      return;
+    }
+
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      setErrorMsg('Format alamat email tidak valid.');
+      return;
+    }
+
+    if (regPassword.length < 4) {
+      setErrorMsg('Kata sandi minimal 4 karakter.');
+      return;
+    }
+
+    if (regPassword !== regConfirmPassword) {
+      setErrorMsg('Konfirmasi kata sandi tidak cocok.');
+      return;
+    }
+
+    if (!derivedUsername) {
+      setErrorMsg('Username tidak valid.');
+      return;
+    }
+
+    const existingByEmail = users.find(
+      (u) => u.email && u.email.toLowerCase() === cleanEmail
+    );
+    if (existingByEmail) {
+      if (existingByEmail.approvalStatus === 'pending') {
+        setErrorMsg('Email ini sudah didaftarkan dan sedang menunggu ACC Super Admin.');
+      } else {
+        setErrorMsg('Email ini sudah terdaftar. Silakan langsung masuk melalui tab Masuk.');
+      }
+      return;
+    }
+
+    const existingByUsername = users.find(
+      (u) => u.username.toLowerCase() === derivedUsername
+    );
+    if (existingByUsername) {
+      setErrorMsg(`Username "@${derivedUsername}" sudah digunakan. Silakan gunakan username lain.`);
+      return;
+    }
+
+    const chosenClassId =
+      regRole === 'walas'
+        ? (regClassId === '__custom__' || availableClasses.length === 0
+            ? regCustomClass
+            : regClassId
+          ).trim()
+        : undefined;
+
+    if (regRole === 'walas' && !chosenClassId) {
+      setErrorMsg('Pilih atau masukkan Kelas Binaan untuk pendaftaran Wali Kelas.');
+      return;
+    }
+
+    setIsSubmitting(true);
+    try {
+      const passwordHash = await hashPassword(regPassword);
+      const newPendingUser: User = {
+        id: sanitizeDocId(`${derivedUsername}-${Date.now()}`, 'usr'),
+        username: derivedUsername,
+        name: cleanName,
+        email: cleanEmail,
+        role: regRole,
+        assignedClassId: chosenClassId,
+        isAdmin: false,
+        approvalStatus: 'pending',
+        allowedMenus:
+          regRole === 'walas' ? DEFAULT_WALAS_MENUS : DEFAULT_REGULAR_ADMIN_MENUS,
+        passwordHash,
+        createdAt: getLocalDateStr(),
+      };
+
+      if (onRegisterUser) {
+        await onRegisterUser(newPendingUser);
+      }
+
+      setRegName('');
+      setRegEmail('');
+      setRegUsername('');
+      setRegPassword('');
+      setRegConfirmPassword('');
+      setRegRole('guru');
+      setRegClassId(availableClasses[0] || '');
+      setRegCustomClass('');
+      setAuthMode('login');
+      setUsernameOrEmail(cleanEmail);
+      setSuccessMsg(
+        `Pendaftaran akun atas nama "${cleanName}" berhasil dikirim! Mohon tunggu persetujuan (ACC) dari Super Admin sebelum masuk.`
+      );
+    } catch (err) {
+      console.error('Register error:', err);
+      setErrorMsg('Gagal mengirim pendaftaran akun. Silakan coba lagi.');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
   const handleGoogleSignIn = async () => {
     if (!onGoogleAdminLogin) return;
     setErrorMsg(null);
+    setSuccessMsg(null);
+    void tryEnterFullscreen();
     setIsGoogleLoading(true);
     try {
       const res = await onGoogleAdminLogin();
@@ -119,47 +307,81 @@ export function LoginModal({
       }
 
       const normalizedEmail = res.email.trim().toLowerCase();
-      let matchedAdmin = users.find(
-        (u) => u.email && u.email.toLowerCase() === normalizedEmail && isAuthorizedAdmin(u)
+      let matchedUser = users.find(
+        (u) => u.email && u.email.toLowerCase() === normalizedEmail
       );
 
-      // Explicitly authorize primary admin email even if local list lacked email field
-      if (!matchedAdmin && normalizedEmail === PRIMARY_ADMIN_EMAIL) {
-        matchedAdmin =
+      if (!matchedUser && normalizedEmail === PRIMARY_ADMIN_EMAIL) {
+        matchedUser =
           users.find((u) => u.username.toLowerCase() === 'alkis') || DEFAULT_USERS[0];
       }
 
-      if (!matchedAdmin) {
-        setErrorMsg(`Email Google (${res.email}) belum terdaftar sebagai Admin yang diizinkan.`);
+      if (!matchedUser) {
+        setErrorMsg(
+          `Email (${res.email}) belum terdaftar. Silakan daftar akun terlebih dahulu pada tab Daftar Akun untuk mendapat ACC Super Admin.`
+        );
+        return;
+      }
+
+      if (matchedUser.approvalStatus === 'pending') {
+        setErrorMsg(
+          `Akun dengan email ${res.email} masih menunggu persetujuan (ACC) dari Super Admin.`
+        );
+        return;
+      }
+
+      if (matchedUser.approvalStatus === 'rejected') {
+        setErrorMsg('Permintaan pendaftaran akun ini telah ditolak oleh Super Admin.');
+        return;
+      }
+
+      if (!isAuthorizedAdmin(matchedUser)) {
+        setErrorMsg(`Akun ${res.email} belum diaktifkan oleh Super Admin.`);
         return;
       }
 
       onLoginSuccess(
         {
-          ...matchedAdmin,
+          ...matchedUser,
           email: res.email,
           isAdmin: true,
+          approvalStatus: 'approved',
           lastLoginAt: new Date().toISOString(),
         },
         res.accessToken || undefined
       );
     } catch (err) {
       console.error('Google Admin login error:', err);
-      setErrorMsg('Gagal melakukan verifikasi akun Google Admin. Pastikan popup browser diizinkan.');
+      setErrorMsg('Gagal melakukan verifikasi akun Google. Pastikan popup browser diizinkan.');
     } finally {
       setIsGoogleLoading(false);
     }
   };
 
   return (
-    <div className="min-h-screen flex items-center justify-center p-4 bg-gradient-to-br from-slate-950 via-emerald-950 to-slate-900 relative overflow-hidden">
+    <div className="min-h-screen w-full flex items-center justify-center p-4 bg-gradient-to-br from-slate-950 via-emerald-950 to-slate-900 relative overflow-hidden">
       {/* Subtle Decorative Rings */}
       <div className="absolute -left-24 -top-24 w-96 h-96 rounded-full bg-emerald-500/10 blur-3xl pointer-events-none" />
       <div className="absolute -right-24 -bottom-24 w-96 h-96 rounded-full bg-amber-400/10 blur-3xl pointer-events-none" />
 
+      {/* Top-right Fullscreen Button */}
+      <button
+        type="button"
+        onClick={handleToggleFullscreen}
+        title={isFullscreen ? 'Keluar Layar Penuh' : 'Mode Layar Penuh'}
+        className="fixed top-4 right-4 z-20 inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white border border-white/20 text-xs font-semibold backdrop-blur-sm transition cursor-pointer"
+      >
+        {isFullscreen ? (
+          <Minimize2 className="w-4 h-4 text-amber-300" />
+        ) : (
+          <Maximize2 className="w-4 h-4 text-amber-300" />
+        )}
+        <span>{isFullscreen ? 'Keluar Fullscreen' : 'Fullscreen'}</span>
+      </button>
+
       <div className="relative w-full max-w-md bg-white rounded-3xl shadow-2xl border border-slate-200/90 overflow-hidden">
         {/* School Identity Header */}
-        <div className="bg-gradient-to-br from-emerald-800 via-emerald-900 to-teal-950 p-7 text-white text-center relative overflow-hidden">
+        <div className="bg-gradient-to-br from-emerald-800 via-emerald-900 to-teal-950 p-6 text-white text-center relative overflow-hidden">
           <div className="absolute -right-8 -top-8 w-32 h-32 rounded-full border-8 border-emerald-500/20 pointer-events-none" />
 
           <div className="flex justify-center mb-3">
@@ -172,18 +394,59 @@ export function LoginModal({
           <h1 className="text-xl font-extrabold uppercase tracking-wide text-white mt-0.5">
             {schoolName}
           </h1>
-          <p className="text-[11px] text-amber-300 font-semibold mt-1">
-            Motto: "{motto}"
-          </p>
 
-          <div className="mt-4 inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/10 border border-white/20 text-[11px] font-bold text-white">
+          <div className="mt-3 inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/10 border border-white/20 text-[11px] font-bold text-white">
             <ShieldCheck className="w-3.5 h-3.5 text-amber-300" />
-            <span>Akses Terbatas • Khusus Administrator</span>
+            <span>Portal Presensi Digital Terintegrasi</span>
           </div>
         </div>
 
-        {/* Login Form */}
-        <div className="p-6 sm:p-7 space-y-5">
+        {/* Auth Mode Switcher */}
+        <div className="px-6 pt-5">
+          <div className="grid grid-cols-2 gap-1.5 p-1 bg-slate-100 rounded-xl">
+            <button
+              type="button"
+              onClick={() => {
+                setAuthMode('login');
+                setErrorMsg(null);
+              }}
+              className={`py-2 rounded-lg text-xs font-bold transition flex items-center justify-center gap-1.5 cursor-pointer ${
+                authMode === 'login'
+                  ? 'bg-white text-emerald-800 shadow-xs'
+                  : 'text-slate-500 hover:text-slate-700'
+              }`}
+            >
+              <LogIn className="w-3.5 h-3.5" />
+              <span>Masuk Akun</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setAuthMode('register');
+                setErrorMsg(null);
+                setSuccessMsg(null);
+              }}
+              className={`py-2 rounded-lg text-xs font-bold transition flex items-center justify-center gap-1.5 cursor-pointer ${
+                authMode === 'register'
+                  ? 'bg-white text-emerald-800 shadow-xs'
+                  : 'text-slate-500 hover:text-slate-700'
+              }`}
+            >
+              <UserPlus className="w-3.5 h-3.5" />
+              <span>Daftar Akun</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Form Body */}
+        <div className="p-6 space-y-4">
+          {successMsg && (
+            <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-emerald-800 text-xs flex items-start gap-2">
+              <CheckCircle className="w-4 h-4 flex-shrink-0 mt-0.5 text-emerald-600" />
+              <span>{successMsg}</span>
+            </div>
+          )}
+
           {errorMsg && (
             <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-rose-700 text-xs flex items-start gap-2">
               <AlertCircle className="w-4 h-4 flex-shrink-0 mt-0.5" />
@@ -191,98 +454,267 @@ export function LoginModal({
             </div>
           )}
 
-          <form onSubmit={handleSubmit} className="space-y-4">
-            <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1.5">
-                Username atau Email Admin
-              </label>
-              <div className="relative">
-                <UserIcon className="w-4 h-4 text-slate-400 absolute left-3.5 top-3" />
-                <input
-                  type="text"
-                  autoComplete="username"
-                  value={usernameOrEmail}
-                  onChange={(e) => setUsernameOrEmail(e.target.value)}
-                  placeholder="alkis atau email admin..."
-                  className="w-full pl-10 pr-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
-                />
-              </div>
-            </div>
+          {authMode === 'login' ? (
+            <>
+              <form onSubmit={handleSubmit} className="space-y-4">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                    Email atau Username
+                  </label>
+                  <div className="relative">
+                    <UserIcon className="w-4 h-4 text-slate-400 absolute left-3.5 top-3" />
+                    <input
+                      type="text"
+                      autoComplete="username"
+                      value={usernameOrEmail}
+                      onChange={(e) => setUsernameOrEmail(e.target.value)}
+                      placeholder="Masukkan email atau username..."
+                      className="w-full pl-10 pr-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                    />
+                  </div>
+                </div>
 
-            <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1.5">
-                Kata Sandi
-              </label>
-              <div className="relative">
-                <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-3" />
-                <input
-                  type={showPassword ? 'text' : 'password'}
-                  autoComplete="current-password"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="Masukkan kata sandi..."
-                  className="w-full pl-10 pr-10 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500 font-mono"
-                />
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                    Kata Sandi
+                  </label>
+                  <div className="relative">
+                    <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-3" />
+                    <input
+                      type={showPassword ? 'text' : 'password'}
+                      autoComplete="current-password"
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      placeholder="Masukkan kata sandi..."
+                      className="w-full pl-10 pr-10 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500 font-mono"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword((prev) => !prev)}
+                      className="absolute right-3 top-2.5 text-slate-400 hover:text-slate-600 p-0.5 cursor-pointer"
+                      aria-label="Tampilkan kata sandi"
+                    >
+                      {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                </div>
+
                 <button
-                  type="button"
-                  onClick={() => setShowPassword((prev) => !prev)}
-                  className="absolute right-3 top-2.5 text-slate-400 hover:text-slate-600 p-0.5"
-                  aria-label="Tampilkan kata sandi"
+                  type="submit"
+                  disabled={isSubmitting}
+                  className="w-full py-3 bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 text-white rounded-xl font-bold text-sm shadow-md shadow-emerald-700/20 transition active:scale-95 flex items-center justify-center gap-2 cursor-pointer"
                 >
-                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  {isSubmitting ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <LogIn className="w-4 h-4" />
+                  )}
+                  <span>{isSubmitting ? 'Memverifikasi...' : 'Masuk Portal'}</span>
                 </button>
-              </div>
-            </div>
+              </form>
 
-            <button
-              type="submit"
-              disabled={isSubmitting}
-              className="w-full py-3 bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 text-white rounded-xl font-bold text-sm shadow-md shadow-emerald-700/20 transition active:scale-95 flex items-center justify-center gap-2 cursor-pointer"
-            >
-              {isSubmitting ? (
-                <Loader2 className="w-4 h-4 animate-spin" />
-              ) : (
-                <LogIn className="w-4 h-4" />
+              {onGoogleAdminLogin && (
+                <div className="pt-4 border-t border-slate-100 space-y-3">
+                  <div className="text-center text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
+                    Atau Masuk dengan Email Google
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleGoogleSignIn}
+                    disabled={isGoogleLoading}
+                    className="w-full py-2.5 px-4 bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 font-bold text-xs rounded-xl shadow-xs transition flex items-center justify-center gap-2.5 cursor-pointer disabled:opacity-60"
+                  >
+                    <svg className="w-4 h-4" viewBox="0 0 24 24" aria-hidden="true">
+                      <path
+                        fill="#4285F4"
+                        d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
+                      />
+                      <path
+                        fill="#34A853"
+                        d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z"
+                      />
+                      <path
+                        fill="#FBBC05"
+                        d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z"
+                      />
+                      <path
+                        fill="#EA4335"
+                        d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
+                      />
+                    </svg>
+                    <span>
+                      {isGoogleLoading ? 'Menghubungkan Google...' : 'Masuk dengan Email Google'}
+                    </span>
+                  </button>
+                </div>
               )}
-              <span>{isSubmitting ? 'Memverifikasi...' : 'Masuk Portal Admin'}</span>
-            </button>
-          </form>
-
-          {onGoogleAdminLogin && (
-            <div className="pt-4 border-t border-slate-100 space-y-3">
-              <div className="text-center text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
-                Atau Verifikasi Akun Google Admin
+            </>
+          ) : (
+            <form onSubmit={handleRegisterSubmit} className="space-y-3">
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  Nama Lengkap &amp; Gelar *
+                </label>
+                <div className="relative">
+                  <UserIcon className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+                  <input
+                    type="text"
+                    value={regName}
+                    onChange={(e) => setRegName(e.target.value)}
+                    placeholder="Contoh: Ust. Ahmad Fauzi, S.Pd"
+                    className="w-full pl-9 pr-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                    required
+                  />
+                </div>
               </div>
-              <button
-                type="button"
-                onClick={handleGoogleSignIn}
-                disabled={isGoogleLoading}
-                className="w-full py-2.5 px-4 bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 font-bold text-xs rounded-xl shadow-xs transition flex items-center justify-center gap-2.5 cursor-pointer disabled:opacity-60"
-              >
-                <svg className="w-4 h-4" viewBox="0 0 24 24" aria-hidden="true">
-                  <path
-                    fill="#4285F4"
-                    d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  Email Aktif *
+                </label>
+                <div className="relative">
+                  <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+                  <input
+                    type="email"
+                    value={regEmail}
+                    onChange={(e) => setRegEmail(e.target.value)}
+                    placeholder="nama@guru.sma.belajar.id"
+                    className="w-full pl-9 pr-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                    required
                   />
-                  <path
-                    fill="#34A853"
-                    d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z"
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    Username (Opsional)
+                  </label>
+                  <input
+                    type="text"
+                    value={regUsername}
+                    onChange={(e) => setRegUsername(e.target.value)}
+                    placeholder="otomatis dari email"
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
                   />
-                  <path
-                    fill="#FBBC05"
-                    d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z"
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    Peran Diajukan
+                  </label>
+                  <select
+                    value={regRole}
+                    onChange={(e) => setRegRole(e.target.value as UserRole)}
+                    className="w-full px-2.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                  >
+                    <option value="walas">Wali Kelas (Walas)</option>
+                    <option value="guru">Guru Piket</option>
+                    <option value="staf_tu">Staf Tata Usaha</option>
+                  </select>
+                </div>
+              </div>
+
+              {regRole === 'walas' && (
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    Kelas Binaan (Khusus Wali Kelas) *
+                  </label>
+                  {availableClasses.length > 0 ? (
+                    <div className="space-y-1.5">
+                      <select
+                        value={regClassId}
+                        onChange={(e) => setRegClassId(e.target.value)}
+                        className="w-full px-3 py-2 bg-emerald-50/70 border border-emerald-200 rounded-xl text-xs font-bold text-emerald-950 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                      >
+                        <option value="">-- Pilih Kelas Binaan --</option>
+                        {availableClasses.map((cls) => (
+                          <option key={cls} value={cls}>
+                            Kelas {cls}
+                          </option>
+                        ))}
+                        <option value="__custom__">Ketik Nama Kelas Lain...</option>
+                      </select>
+                      {regClassId === '__custom__' && (
+                        <input
+                          type="text"
+                          value={regCustomClass}
+                          onChange={(e) => setRegCustomClass(e.target.value)}
+                          placeholder="Contoh: XII 1"
+                          className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-900"
+                        />
+                      )}
+                    </div>
+                  ) : (
+                    <input
+                      type="text"
+                      value={regCustomClass}
+                      onChange={(e) => setRegCustomClass(e.target.value)}
+                      placeholder="Contoh: XII 1"
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-900"
+                    />
+                  )}
+                </div>
+              )}
+
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    Kata Sandi *
+                  </label>
+                  <div className="relative">
+                    <input
+                      type={showRegPassword ? 'text' : 'password'}
+                      value={regPassword}
+                      onChange={(e) => setRegPassword(e.target.value)}
+                      placeholder="Min. 4 karakter"
+                      minLength={4}
+                      className="w-full pl-3 pr-8 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                      required
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowRegPassword((p) => !p)}
+                      className="absolute right-2.5 top-2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                    >
+                      {showRegPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                    </button>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    Ulangi Sandi *
+                  </label>
+                  <input
+                    type={showRegPassword ? 'text' : 'password'}
+                    value={regConfirmPassword}
+                    onChange={(e) => setRegConfirmPassword(e.target.value)}
+                    placeholder="Ketik ulang..."
+                    minLength={4}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                    required
                   />
-                  <path
-                    fill="#EA4335"
-                    d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
-                  />
-                </svg>
-                <span>{isGoogleLoading ? 'Menghubungkan Google...' : 'Masuk dengan Google Admin'}</span>
-              </button>
-              <p className="text-[11px] text-center text-slate-400">
-                Email Admin utama yang diizinkan: <span className="font-mono text-emerald-700 font-semibold">{PRIMARY_ADMIN_EMAIL}</span>
+                </div>
+              </div>
+
+              <p className="text-[11px] text-slate-500 bg-slate-50 p-2.5 rounded-xl border border-slate-200">
+                Pendaftaran baru akan diperiksa dan di-<b>ACC oleh Super Admin</b> sebelum akun dapat digunakan masuk ke sistem.
               </p>
-            </div>
+
+              <button
+                type="submit"
+                disabled={isSubmitting}
+                className="w-full py-2.5 bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 text-white rounded-xl font-bold text-xs shadow-md shadow-emerald-700/20 transition active:scale-95 flex items-center justify-center gap-2 cursor-pointer"
+              >
+                {isSubmitting ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <UserPlus className="w-4 h-4" />
+                )}
+                <span>{isSubmitting ? 'Mengirim Pendaftaran...' : 'Daftar Akun (Menunggu ACC)'}</span>
+              </button>
+            </form>
           )}
 
           {/* Sync Status Notice */}

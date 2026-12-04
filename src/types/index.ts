@@ -1,16 +1,27 @@
-export type UserRole = 'super_admin' | 'guru' | 'staf_tu';
+export type UserRole = 'super_admin' | 'guru' | 'staf_tu' | 'walas';
 
 export interface User {
   id: string;
   username: string;
   name: string;
   role: UserRole;
+  assignedClassId?: string;
   isAdmin?: boolean;
+  approvalStatus?: 'pending' | 'approved' | 'rejected';
+  allowedMenus?: string[];
   passwordHash?: string;
   email?: string;
   avatar?: string;
   createdAt?: string;
   lastLoginAt?: string;
+}
+
+export interface StudentOrganization {
+  id: string;
+  name: string;
+  description?: string;
+  memberStudentIds: string[];
+  createdAt: string;
 }
 
 export type AttendanceStatus = 'hadir' | 'terlambat' | 'izin' | 'sakit' | 'alpa';

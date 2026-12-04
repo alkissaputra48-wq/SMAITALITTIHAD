@@ -1,8 +1,9 @@
 import { useState, useMemo } from 'react';
 import { Student, LetterheadConfig } from '../../types';
+import { ExportService } from '../../services/exportService';
 import { QrCodeView } from '../common/QrCodeView';
 import { SchoolLogo } from '../common/SchoolLogo';
-import { Printer, X, CheckSquare, Square, Filter, Sparkles } from 'lucide-react';
+import { Printer, Download, Loader2, X, CheckSquare, Square, Filter } from 'lucide-react';
 
 interface BulkQrPrintModalProps {
   students: Student[];
@@ -21,6 +22,7 @@ export function BulkQrPrintModal({
   const [selectedStudentIds, setSelectedStudentIds] = useState<Set<string>>(
     new Set(students.filter(s => initialClass === 'all' || s.classId === initialClass).map(s => s.id))
   );
+  const [isExportingPdf, setIsExportingPdf] = useState(false);
 
   const classes = useMemo(() => {
     return Array.from(new Set(students.map(s => s.classId))).sort();
@@ -51,42 +53,73 @@ export function BulkQrPrintModal({
     return displayedStudents.filter(s => selectedStudentIds.has(s.id));
   }, [displayedStudents, selectedStudentIds]);
 
+  const handleDownloadPdf = async () => {
+    if (studentsToPrint.length === 0) return;
+    setIsExportingPdf(true);
+    try {
+      const clsLabel = selectedClass === 'all' ? 'Semua_Kelas' : selectedClass.replace(/\s+/g, '_');
+      await ExportService.exportStudentCardsPdf(
+        studentsToPrint,
+        letterhead,
+        `Kartu_QR_${clsLabel}_A4.pdf`
+      );
+    } finally {
+      setIsExportingPdf(false);
+    }
+  };
+
   const handlePrint = () => {
     window.print();
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/70 backdrop-blur-sm animate-fade-in">
-      <div className="relative w-full max-w-5xl bg-white rounded-3xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[94vh]">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/70 backdrop-blur-sm animate-fade-in print:static print:bg-white print:p-0">
+      <div className="relative w-full max-w-5xl bg-white rounded-3xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[94vh] print:max-h-none print:shadow-none print:border-0 print:rounded-none">
         {/* Header */}
-        <div className="flex items-center justify-between px-6 py-4 border-b border-slate-100 bg-slate-50 flex-shrink-0">
+        <div className="flex flex-wrap items-center justify-between gap-3 px-6 py-4 border-b border-slate-100 bg-slate-50 flex-shrink-0 print:hidden">
           <div className="flex items-center gap-3">
             <div className="p-2 rounded-xl bg-emerald-600 text-white">
               <Printer className="w-5 h-5" />
             </div>
             <div>
               <h3 className="font-bold text-slate-800 text-base">
-                Cetak Kartu QR Presensi Massal (Batch Print)
+                Cetak &amp; Unduh Kartu QR Presensi (PDF A4 Rapi)
               </h3>
               <p className="text-xs text-slate-500">
-                Format lembar cetak A4 kisi-kisi (grid) siap gunting untuk tali lanyard santri
+                Format lembar cetak A4 2×4 (8 kartu/halaman) dengan garis potong rapi
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-2">
             <button
-              onClick={handlePrint}
-              disabled={studentsToPrint.length === 0}
-              className="flex items-center gap-2 px-5 py-2.5 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl text-xs font-bold shadow-md transition active:scale-95 disabled:opacity-50"
+              type="button"
+              onClick={handleDownloadPdf}
+              disabled={studentsToPrint.length === 0 || isExportingPdf}
+              className="flex items-center gap-2 px-4 py-2.5 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl text-xs font-bold shadow-md transition active:scale-95 disabled:opacity-50 cursor-pointer"
             >
-              <Printer className="w-4 h-4" />
-              <span>Cetak {studentsToPrint.length} Kartu Sekarang</span>
+              {isExportingPdf ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <Download className="w-4 h-4" />
+              )}
+              <span>Download PDF A4 ({studentsToPrint.length} Kartu)</span>
             </button>
 
             <button
+              type="button"
+              onClick={handlePrint}
+              disabled={studentsToPrint.length === 0}
+              className="flex items-center gap-1.5 px-3.5 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-xl text-xs font-semibold transition disabled:opacity-50 cursor-pointer"
+            >
+              <Printer className="w-4 h-4" />
+              <span>Cetak Langsung</span>
+            </button>
+
+            <button
+              type="button"
               onClick={onClose}
-              className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-200 transition"
+              className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-200 transition cursor-pointer"
             >
               <X className="w-5 h-5" />
             </button>
@@ -94,7 +127,7 @@ export function BulkQrPrintModal({
         </div>
 
         {/* Toolbar */}
-        <div className="p-4 bg-white border-b border-slate-100 flex flex-wrap items-center justify-between gap-3 text-xs flex-shrink-0">
+        <div className="p-4 bg-white border-b border-slate-100 flex flex-wrap items-center justify-between gap-3 text-xs flex-shrink-0 print:hidden">
           <div className="flex items-center gap-3">
             <label className="font-semibold text-slate-700 flex items-center gap-1.5">
               <Filter className="w-3.5 h-3.5 text-emerald-600" />
@@ -142,10 +175,10 @@ export function BulkQrPrintModal({
                 <div
                   key={student.id}
                   onClick={() => toggleStudent(student.id)}
-                  className={`relative rounded-2xl bg-white border-2 p-3 cursor-pointer transition select-none flex flex-col justify-between shadow-xs hover:shadow-md ${
+                  className={`relative rounded-2xl bg-white border-2 p-3 cursor-pointer transition select-none flex flex-col justify-between shadow-xs hover:shadow-md break-inside-avoid ${
                     isChecked
                       ? 'border-emerald-600 ring-2 ring-emerald-500/20'
-                      : 'border-slate-200 opacity-40'
+                      : 'border-slate-200 opacity-40 print:hidden'
                   } print:border-emerald-800 print:shadow-none print:opacity-100`}
                 >
                   {/* Card Header */}
@@ -200,13 +233,13 @@ export function BulkQrPrintModal({
         </div>
 
         {/* Footer */}
-        <div className="p-4 bg-slate-50 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500 flex-shrink-0">
+        <div className="p-4 bg-slate-50 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500 flex-shrink-0 print:hidden">
           <span>
-            {studentsToPrint.length} kartu terpilih untuk dicetak pada kertas tebal / PVC.
+            {studentsToPrint.length} kartu terpilih — rekomendasikan Download PDF A4 agar tata letak presisi.
           </span>
           <button
             onClick={onClose}
-            className="px-4 py-2 border border-slate-200 text-slate-700 hover:bg-slate-100 rounded-xl font-medium"
+            className="px-4 py-2 border border-slate-200 text-slate-700 hover:bg-slate-100 rounded-xl font-medium cursor-pointer"
           >
             Tutup
           </button>

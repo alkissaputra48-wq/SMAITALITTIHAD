@@ -10,6 +10,8 @@ import {
   Menu,
   PanelLeftClose,
   PanelLeftOpen,
+  Maximize2,
+  Minimize2,
 } from 'lucide-react';
 
 interface NavbarProps {
@@ -21,6 +23,7 @@ interface NavbarProps {
   onOpenScanner: () => void;
   onOpenSync: () => void;
   onLogout: () => void;
+  canScan?: boolean;
 }
 
 export function Navbar({
@@ -32,10 +35,34 @@ export function Navbar({
   onOpenScanner,
   onOpenSync,
   onLogout,
+  canScan = true,
 }: NavbarProps) {
   const [timeStr, setTimeStr] = useState('');
   const [dateStr, setDateStr] = useState('');
   const [isDropdownOpen, setIsDropdownOpen] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const isSuperAdmin = currentUser.role === 'super_admin';
+
+  useEffect(() => {
+    const syncFullscreen = () => {
+      setIsFullscreen(Boolean(document.fullscreenElement));
+    };
+    syncFullscreen();
+    document.addEventListener('fullscreenchange', syncFullscreen);
+    return () => document.removeEventListener('fullscreenchange', syncFullscreen);
+  }, []);
+
+  const handleToggleFullscreen = async () => {
+    try {
+      if (!document.fullscreenElement) {
+        await document.documentElement.requestFullscreen();
+      } else {
+        await document.exitFullscreen();
+      }
+    } catch {
+      // Ignore if fullscreen is blocked by iframe/browser policy
+    }
+  };
 
   useEffect(() => {
     const updateTime = () => {
@@ -108,27 +135,46 @@ export function Navbar({
           <span className="font-medium text-slate-700 whitespace-nowrap">{dateStr}</span>
         </div>
 
-        {/* Right: Quick Scan, API Status & User Menu */}
-        <div className="flex items-center gap-2.5 shrink-0">
-          {/* Central Cloud API Status */}
+        {/* Right: Quick Scan, Fullscreen, API Status & User Menu */}
+        <div className="flex items-center gap-2 shrink-0">
+          {/* Fullscreen Toggle Button */}
           <button
             type="button"
-            onClick={onOpenSync}
-            title={`Status Sinkronisasi API: ${apiConfig.lastSyncMessage || 'Aktif'}`}
-            className="hidden sm:flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-xs font-semibold transition cursor-pointer whitespace-nowrap"
+            onClick={handleToggleFullscreen}
+            title={isFullscreen ? 'Keluar Layar Penuh' : 'Mode Layar Penuh'}
+            className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold transition cursor-pointer whitespace-nowrap"
           >
-            <span>API Pusat</span>
+            {isFullscreen ? (
+              <Minimize2 className="w-4 h-4 text-emerald-700" />
+            ) : (
+              <Maximize2 className="w-4 h-4 text-emerald-700" />
+            )}
+            <span className="hidden xl:inline">{isFullscreen ? 'Keluar Fullscreen' : 'Fullscreen'}</span>
           </button>
 
+          {/* Central Cloud API Status (Super Admin only) */}
+          {isSuperAdmin && (
+            <button
+              type="button"
+              onClick={onOpenSync}
+              title={`Status Sinkronisasi API: ${apiConfig.lastSyncMessage || 'Aktif'}`}
+              className="hidden sm:flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-xs font-semibold transition cursor-pointer whitespace-nowrap"
+            >
+              <span>API Pusat</span>
+            </button>
+          )}
+
           {/* Direct Scan QR Button */}
-          <button
-            type="button"
-            onClick={onOpenScanner}
-            className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-xs shadow-sm transition active:scale-95 cursor-pointer whitespace-nowrap"
-          >
-            <QrCode className="w-4 h-4 text-amber-300" />
-            <span className="hidden sm:inline">Pindai QR</span>
-          </button>
+          {canScan && (
+            <button
+              type="button"
+              onClick={onOpenScanner}
+              className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-xs shadow-sm transition active:scale-95 cursor-pointer whitespace-nowrap"
+            >
+              <QrCode className="w-4 h-4 text-amber-300" />
+              <span className="hidden sm:inline">Pindai QR</span>
+            </button>
+          )}
 
           {/* User Profile Dropdown */}
           <div className="relative">
@@ -145,7 +191,9 @@ export function Navbar({
                   {currentUser.name.split(',')[0]}
                 </p>
                 <p className="text-[10px] text-slate-400 font-semibold capitalize">
-                  {currentUser.role.replace('_', ' ')}
+                  {currentUser.role === 'walas'
+                    ? `Walas${currentUser.assignedClassId ? ` (${currentUser.assignedClassId})` : ''}`
+                    : currentUser.role.replace('_', ' ')}
                 </p>
               </div>
               <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
@@ -157,22 +205,26 @@ export function Navbar({
                   <p className="font-bold text-slate-900">{currentUser.name}</p>
                   <p className="text-slate-400 font-mono text-[10px]">@{currentUser.username}</p>
                   <span className="inline-block mt-1 px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-100 text-emerald-800 uppercase">
-                    {currentUser.role.replace('_', ' ')}
+                    {currentUser.role === 'walas'
+                      ? `WALAS${currentUser.assignedClassId ? ` · KELAS ${currentUser.assignedClassId}` : ''}`
+                      : currentUser.role.replace('_', ' ')}
                   </span>
                 </div>
 
                 <div className="pt-1.5">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setIsDropdownOpen(false);
-                      onOpenSync();
-                    }}
-                    className="w-full text-left px-3 py-2 rounded-xl text-slate-700 hover:bg-slate-100 flex items-center gap-2 transition cursor-pointer"
-                  >
-                    <RefreshCw className="w-4 h-4 text-emerald-600" />
-                    <span>Sinkronisasi Data Pusat</span>
-                  </button>
+                  {isSuperAdmin && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsDropdownOpen(false);
+                        onOpenSync();
+                      }}
+                      className="w-full text-left px-3 py-2 rounded-xl text-slate-700 hover:bg-slate-100 flex items-center gap-2 transition cursor-pointer"
+                    >
+                      <RefreshCw className="w-4 h-4 text-emerald-600" />
+                      <span>Sinkronisasi Data Pusat</span>
+                    </button>
+                  )}
 
                   <button
                     type="button"

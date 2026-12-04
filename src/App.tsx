@@ -15,12 +15,14 @@ import {
   AttendanceStatus,
   LetterheadConfig,
   SharedUploadBatch,
+  StudentOrganization,
 } from './types';
 import { StorageService } from './services/storage';
 import { ApiSyncService } from './services/apiSyncService';
 import { FirestoreService } from './services/firestoreService';
 import { sanitizeDocId } from './services/crypto';
 import { getLocalDateStr } from './utils/dateUtils';
+import { getUserAllowedMenus } from './utils/permissions';
 import {
   testFirestoreConnection,
   initDriveAuth,
@@ -46,6 +48,18 @@ import { UserManagement } from './components/Auth/UserManagement';
 import { LoginModal } from './components/Auth/LoginModal';
 import { DatabaseManagerView } from './components/Database/DatabaseManagerView';
 import { AbsentInputView } from './components/Attendance/AbsentInputView';
+import { OrganizationAttendanceView } from './components/Organization/OrganizationAttendanceView';
+import { WalasView } from './components/Walas/WalasView';
+
+const DEFAULT_ORGANIZATIONS: StudentOrganization[] = [
+  {
+    id: 'org-osis',
+    name: 'OSIS',
+    description: 'Organisasi Siswa Intra Sekolah SMA IT AL ITTIHAD',
+    memberStudentIds: [],
+    createdAt: getLocalDateStr(),
+  },
+];
 
 export default function App() {
   // Mandatory Admin-Only Session State (held in memory only; requires admin login on entry)
@@ -55,6 +69,7 @@ export default function App() {
   const [categories, setCategories] = useState<AttendanceCategory[]>(() => StorageService.getCategories());
   const [attendanceRecords, setAttendanceRecords] = useState<AttendanceRecord[]>(() => StorageService.getAttendance());
   const [uploads, setUploads] = useState<SharedUploadBatch[]>([]);
+  const [organizations, setOrganizations] = useState<StudentOrganization[]>(DEFAULT_ORGANIZATIONS);
   const [apiConfig, setApiConfig] = useState<ApiSyncConfig>(() => StorageService.getApiConfig());
   const [syncLogs, setSyncLogs] = useState<SyncLog[]>(() => StorageService.getSyncLogs());
   const [notifications, setNotifications] = useState<NotificationLog[]>(() => StorageService.getNotifications());
@@ -75,6 +90,24 @@ export default function App() {
   const [isDriveLoggingIn, setIsDriveLoggingIn] = useState<boolean>(false);
 
   const todayStr = getLocalDateStr();
+
+  // Attempt fullscreen on opening / first user interaction when supported by browser
+  useEffect(() => {
+    const requestFs = () => {
+      try {
+        if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
+          document.documentElement.requestFullscreen().catch(() => {});
+        }
+      } catch {
+        // Ignore browser/iframe fullscreen restrictions
+      }
+    };
+    requestFs();
+    window.addEventListener('pointerdown', requestFs, { once: true });
+    return () => {
+      window.removeEventListener('pointerdown', requestFs);
+    };
+  }, []);
 
   // Google Drive Auth state listener
   useEffect(() => {
@@ -150,7 +183,14 @@ export default function App() {
           if (!prev) return null;
           const updated = remoteUsers.find((u) => u.id === prev.id);
           if (!updated) return null;
-          if (updated.role !== 'super_admin' && updated.isAdmin !== true) return null;
+          if (
+            updated.role !== 'super_admin' &&
+            (updated.isAdmin !== true ||
+              updated.approvalStatus === 'pending' ||
+              updated.approvalStatus === 'rejected')
+          ) {
+            return null;
+          }
           return updated;
         });
       }
@@ -172,6 +212,12 @@ export default function App() {
       setUploads(remoteUploads);
     });
 
+    const unsubOrganizations = FirestoreService.subscribeOrganizations((remoteOrgs) => {
+      if (remoteOrgs && remoteOrgs.length > 0) {
+        setOrganizations(remoteOrgs);
+      }
+    });
+
     const unsubLetterhead = FirestoreService.subscribeLetterhead((remoteLetterhead) => {
       if (remoteLetterhead && remoteLetterhead.schoolName) {
         setLetterhead(remoteLetterhead);
@@ -185,6 +231,7 @@ export default function App() {
       unsubAttendance();
       unsubCategories();
       unsubUploads();
+      unsubOrganizations();
       unsubLetterhead();
     };
   }, []);
@@ -225,9 +272,9 @@ export default function App() {
     StorageService.saveLetterhead(letterhead);
   }, [letterhead]);
 
-  // Periodic Auto-Sync simulation if enabled (only while admin logged in)
+  // Periodic Auto-Sync simulation if enabled (Super Admin only)
   useEffect(() => {
-    if (!currentUser || !apiConfig.autoSyncEnabled) return;
+    if (!currentUser || currentUser.role !== 'super_admin' || !apiConfig.autoSyncEnabled) return;
 
     const intervalMinutes = apiConfig.syncIntervalMinutes || 30;
     const intervalMs = intervalMinutes * 60 * 1000;
@@ -523,6 +570,23 @@ export default function App() {
     []
   );
 
+  // Student Organization Handlers (OSIS, etc.)
+  const handleSaveOrganization = useCallback(async (org: StudentOrganization) => {
+    setOrganizations((prev) => {
+      const exists = prev.some((o) => o.id === org.id);
+      if (exists) {
+        return prev.map((o) => (o.id === org.id ? org : o));
+      }
+      return [...prev, org];
+    });
+    await FirestoreService.saveOrganization(org).catch(console.warn);
+  }, []);
+
+  const handleDeleteOrganization = useCallback(async (orgId: string) => {
+    setOrganizations((prev) => prev.filter((o) => o.id !== orgId));
+    await FirestoreService.deleteOrganization(orgId).catch(console.warn);
+  }, []);
+
   // Category Handlers
   const handleAddCategory = useCallback((cat: Omit<AttendanceCategory, 'id'>) => {
     const newCat: AttendanceCategory = {
@@ -628,18 +692,41 @@ export default function App() {
     setCurrentTab('dashboard');
   }, []);
 
+  const isSuperAdmin = currentUser?.role === 'super_admin';
+  const allowedMenus = getUserAllowedMenus(currentUser);
+  const canAccessTab = (tab: string): boolean => {
+    if (isSuperAdmin) return true;
+    return allowedMenus.has(tab);
+  };
+  const fallbackTab =
+    currentUser?.role === 'walas' && allowedMenus.has('walas')
+      ? 'walas'
+      : Array.from(allowedMenus)[0] || 'dashboard';
+  const effectiveTab =
+    currentUser && !canAccessTab(currentTab) ? fallbackTab : currentTab;
+
+  const availableClasses = Array.from(new Set(students.map((s) => s.classId))).sort();
+  const pendingUsersCount = users.filter((u) => u.approvalStatus === 'pending').length;
+
   // Enforce Admin-Only Authentication Gate before displaying any system data
   if (!currentUser) {
     return (
       <LoginModal
         users={users}
+        availableClasses={availableClasses}
         isDbSyncing={isDbSyncing}
         schoolName={letterhead.schoolName}
         yayasanName={letterhead.yayasanName}
         motto={letterhead.motto}
+        onRegisterUser={handleAddUser}
         onGoogleAdminLogin={handleGoogleAdminLogin}
         onLoginSuccess={(loggedAdmin, driveToken) => {
           setCurrentUser(loggedAdmin);
+          if (loggedAdmin.role === 'walas' && getUserAllowedMenus(loggedAdmin).has('walas')) {
+            setCurrentTab('walas');
+          } else {
+            setCurrentTab('dashboard');
+          }
           if (driveToken) {
             setDriveAccessToken(driveToken);
           }
@@ -650,7 +737,7 @@ export default function App() {
   }
 
   return (
-    <div className="min-h-screen bg-slate-100 flex flex-col font-sans">
+    <div className="min-h-screen w-full bg-slate-100 flex flex-col font-sans">
       {/* Top Navbar */}
       <Navbar
         currentUser={currentUser}
@@ -661,12 +748,13 @@ export default function App() {
         onOpenScanner={() => setCurrentTab('scanner')}
         onOpenSync={() => setCurrentTab('sync')}
         onLogout={handleLogout}
+        canScan={canAccessTab('scanner')}
       />
 
-      <div className="flex flex-1">
+      <div className="flex flex-1 w-full">
         {/* Left Sidebar */}
         <Sidebar
-          currentTab={currentTab}
+          currentTab={effectiveTab}
           onTabChange={(tab) => setCurrentTab(tab)}
           currentUser={currentUser}
           isMobileOpen={isMobileSidebarOpen}
@@ -674,6 +762,7 @@ export default function App() {
           isDesktopOpen={isDesktopSidebarOpen}
           onToggleDesktop={() => setIsDesktopSidebarOpen((prev) => !prev)}
           totalAlpaToday={totalAlpaToday}
+          pendingUsersCount={pendingUsersCount}
           isDriveConnected={Boolean(driveAccessToken)}
         />
 
@@ -681,9 +770,9 @@ export default function App() {
         <main
           className={`flex-1 ${
             isDesktopSidebarOpen ? 'lg:pl-64' : 'lg:pl-0'
-          } p-4 md:p-6 lg:p-8 max-w-[1600px] w-full mx-auto transition-[padding] duration-200`}
+          } p-4 md:p-6 lg:p-8 w-full transition-[padding] duration-200`}
         >
-          {currentTab === 'dashboard' && (
+          {effectiveTab === 'dashboard' && canAccessTab('dashboard') && (
             <DashboardView
               students={students}
               categories={categories}
@@ -691,13 +780,14 @@ export default function App() {
               currentUser={currentUser}
               onNavigate={(tab) => setCurrentTab(tab)}
               onQuickScan={() => setCurrentTab('scanner')}
-              onManualAttendance={() => setIsManualModalOpen(true)}
+              onManualAttendance={() => isSuperAdmin && setIsManualModalOpen(true)}
               onOpenAbsentInput={(cls) => {
+                if (!canAccessTab('izin_sakit_alpa')) return;
                 setAbsentClassFilter(cls || 'all');
                 setCurrentTab('izin_sakit_alpa');
               }}
               onQuickMarkAbsent={handleQuickMarkAbsent}
-              onSyncApi={() => setCurrentTab('sync')}
+              onSyncApi={() => isSuperAdmin && setCurrentTab('sync')}
               onSendWhatsApp={handleSendSingleWhatsApp}
               onSelectClassFilter={(cls) => {
                 setSelectedClassFilter(cls);
@@ -706,7 +796,21 @@ export default function App() {
             />
           )}
 
-          {currentTab === 'scanner' && (
+          {effectiveTab === 'walas' && canAccessTab('walas') && (
+            <WalasView
+              currentUser={currentUser}
+              students={students}
+              categories={categories}
+              attendanceRecords={attendanceRecords}
+              onAddAttendance={handleAddAttendance}
+              onSendWhatsApp={handleSendSingleWhatsApp}
+              onNavigateRekap={
+                canAccessTab('rekap') ? () => setCurrentTab('rekap') : undefined
+              }
+            />
+          )}
+
+          {effectiveTab === 'scanner' && canAccessTab('scanner') && (
             <QrScannerView
               students={students}
               categories={categories.filter((c) => c.isActive)}
@@ -716,7 +820,7 @@ export default function App() {
             />
           )}
 
-          {currentTab === 'presensi' && (
+          {effectiveTab === 'presensi' && canAccessTab('presensi') && (
             <AttendanceTable
               records={attendanceRecords}
               students={students}
@@ -725,20 +829,39 @@ export default function App() {
               userRole={currentUser.role}
               initialClassFilter={selectedClassFilter}
               onAddRecord={handleAddAttendance}
-              onBulkImportRecords={handleBulkImportAttendance}
+              onBulkImportRecords={isSuperAdmin ? handleBulkImportAttendance : undefined}
               onUpdateStatus={handleUpdateStatus}
               onDeleteRecord={handleDeleteRecord}
-              onDeleteRecordsBulk={handleDeleteRecordsBulk}
+              onDeleteRecordsBulk={isSuperAdmin ? handleDeleteRecordsBulk : undefined}
               onSendWhatsApp={handleSendSingleWhatsApp}
-              onClearAttendance={handleClearAllAttendance}
-              onOpenAbsentInput={() => {
-                setAbsentClassFilter(selectedClassFilter || 'all');
-                setCurrentTab('izin_sakit_alpa');
-              }}
+              onClearAttendance={isSuperAdmin ? handleClearAllAttendance : undefined}
+              onOpenAbsentInput={
+                canAccessTab('izin_sakit_alpa')
+                  ? () => {
+                      setAbsentClassFilter(selectedClassFilter || 'all');
+                      setCurrentTab('izin_sakit_alpa');
+                    }
+                  : undefined
+              }
             />
           )}
 
-          {currentTab === 'izin_sakit_alpa' && (
+          {effectiveTab === 'organisasi' && canAccessTab('organisasi') && (
+            <OrganizationAttendanceView
+              organizations={organizations}
+              students={students}
+              attendanceRecords={attendanceRecords}
+              currentUserName={currentUser.name}
+              isSuperAdmin={isSuperAdmin}
+              onSaveOrganization={handleSaveOrganization}
+              onDeleteOrganization={handleDeleteOrganization}
+              onAddAttendance={handleAddAttendance}
+              onBatchAddAttendance={handleBatchAddAttendance}
+              onDeleteAttendanceRecord={isSuperAdmin ? handleDeleteRecord : undefined}
+            />
+          )}
+
+          {effectiveTab === 'izin_sakit_alpa' && canAccessTab('izin_sakit_alpa') && (
             <AbsentInputView
               students={students}
               categories={categories}
@@ -753,7 +876,7 @@ export default function App() {
             />
           )}
 
-          {currentTab === 'rekap' && (
+          {effectiveTab === 'rekap' && canAccessTab('rekap') && (
             <MonthlyRecapMatrix
               students={students}
               records={attendanceRecords}
@@ -761,11 +884,13 @@ export default function App() {
               letterhead={letterhead}
               onUpdateLetterhead={handleUpdateLetterhead}
               driveAccessToken={driveAccessToken}
-              onOpenDriveTab={() => setCurrentTab('drive')}
+              onOpenDriveTab={() => canAccessTab('drive') && setCurrentTab('drive')}
+              userRole={currentUser.role}
+              lockedClassId={currentUser.role === 'walas' ? currentUser.assignedClassId : undefined}
             />
           )}
 
-          {currentTab === 'database' && (
+          {effectiveTab === 'database' && canAccessTab('database') && (
             <DatabaseManagerView
               students={students}
               attendanceRecords={attendanceRecords}
@@ -777,14 +902,10 @@ export default function App() {
               onBulkImportAttendance={handleBulkImportAttendance}
               onCreateSharedNote={handleCreateSharedNote}
               onDeleteUploadBatch={handleDeleteUploadBatch}
-              onDeleteStudentsByClass={handleDeleteStudentsByClass}
-              onClearAllStudents={handleClearAllStudents}
-              onClearAllAttendance={handleClearAllAttendance}
-              onResetFactoryDatabase={handleResetSystemData}
             />
           )}
 
-          {currentTab === 'drive' && (
+          {effectiveTab === 'drive' && canAccessTab('drive') && (
             <GoogleDriveView
               driveUser={driveUser}
               accessToken={driveAccessToken}
@@ -798,7 +919,7 @@ export default function App() {
             />
           )}
 
-          {currentTab === 'siswa' && (
+          {isSuperAdmin && effectiveTab === 'siswa' && (
             <StudentList
               students={students}
               letterhead={letterhead}
@@ -812,7 +933,7 @@ export default function App() {
             />
           )}
 
-          {currentTab === 'kategori' && (
+          {effectiveTab === 'kategori' && canAccessTab('kategori') && (
             <CategoryManager
               categories={categories}
               onAddCategory={handleAddCategory}
@@ -822,7 +943,7 @@ export default function App() {
             />
           )}
 
-          {currentTab === 'notifikasi' && (
+          {effectiveTab === 'notifikasi' && canAccessTab('notifikasi') && (
             <ParentNotificationCenter
               students={students}
               records={attendanceRecords}
@@ -833,7 +954,7 @@ export default function App() {
             />
           )}
 
-          {currentTab === 'sync' && (
+          {isSuperAdmin && effectiveTab === 'sync' && (
             <ApiConfigView
               config={apiConfig}
               logs={syncLogs}
@@ -847,13 +968,17 @@ export default function App() {
             />
           )}
 
-          {currentTab === 'akses' && (
+          {isSuperAdmin && effectiveTab === 'akses' && (
             <UserManagement
               users={users}
+              students={students}
+              attendanceRecords={attendanceRecords}
               currentUser={currentUser}
               onAddUser={handleAddUser}
               onUpdateUser={handleUpdateUser}
               onDeleteUser={handleDeleteUser}
+              onDeleteStudentsByClass={handleDeleteStudentsByClass}
+              onClearAllStudents={handleClearAllStudents}
               onResetSystemData={handleResetSystemData}
               onClearAttendance={handleClearAllAttendance}
             />
@@ -861,8 +986,8 @@ export default function App() {
         </main>
       </div>
 
-      {/* Manual Attendance Modal */}
-      {isManualModalOpen && (
+      {/* Manual Attendance Modal (Super Admin only) */}
+      {isSuperAdmin && isManualModalOpen && (
         <ManualAttendanceModal
           students={students}
           categories={categories.filter((c) => c.isActive)}

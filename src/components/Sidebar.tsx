@@ -1,5 +1,6 @@
 import React from 'react';
 import { User } from '../types';
+import { getUserAllowedMenus } from '../utils/permissions';
 import {
   LayoutDashboard,
   QrCode,
@@ -15,6 +16,8 @@ import {
   Database,
   UserMinus,
   PanelLeftClose,
+  Award,
+  GraduationCap,
 } from 'lucide-react';
 
 interface SidebarProps {
@@ -26,6 +29,7 @@ interface SidebarProps {
   isDesktopOpen: boolean;
   onToggleDesktop: () => void;
   totalAlpaToday: number;
+  pendingUsersCount?: number;
   isDriveConnected?: boolean;
 }
 
@@ -38,82 +42,114 @@ export function Sidebar({
   isDesktopOpen,
   onToggleDesktop,
   totalAlpaToday,
+  pendingUsersCount = 0,
   isDriveConnected = false,
 }: SidebarProps) {
+  const isSuperAdmin = currentUser.role === 'super_admin';
+  const allowedMenus = getUserAllowedMenus(currentUser);
+
   const navItems = [
     {
       id: 'dashboard',
       label: 'Dashboard & Monitoring',
       icon: <LayoutDashboard className="w-4 h-4" />,
       badge: undefined,
+      superAdminOnly: false,
+    },
+    {
+      id: 'walas',
+      label: currentUser.assignedClassId
+        ? `Menu Walas (${currentUser.assignedClassId})`
+        : 'Menu Wali Kelas',
+      icon: <GraduationCap className="w-4 h-4 text-amber-400" />,
+      badge: currentUser.assignedClassId || undefined,
+      superAdminOnly: false,
     },
     {
       id: 'scanner',
       label: 'Pindai QR Code',
       icon: <QrCode className="w-4 h-4 text-emerald-500" />,
       badge: 'Live',
+      superAdminOnly: false,
     },
     {
       id: 'presensi',
       label: 'Presensi Harian',
       icon: <CalendarCheck2 className="w-4 h-4" />,
       badge: undefined,
+      superAdminOnly: false,
+    },
+    {
+      id: 'organisasi',
+      label: 'Absensi Organisasi (OSIS)',
+      icon: <Award className="w-4 h-4 text-amber-400" />,
+      badge: undefined,
+      superAdminOnly: false,
     },
     {
       id: 'izin_sakit_alpa',
       label: 'Input Izin / Sakit / Alpa',
       icon: <UserMinus className="w-4 h-4 text-amber-400" />,
       badge: undefined,
+      superAdminOnly: false,
     },
     {
       id: 'rekap',
       label: 'Rekap Bulanan (PDF/XLS)',
       icon: <FileSpreadsheet className="w-4 h-4 text-amber-500" />,
       badge: undefined,
+      superAdminOnly: false,
     },
     {
       id: 'database',
       label: 'Database & Upload Bersama',
       icon: <Database className="w-4 h-4 text-teal-400" />,
       badge: 'Sync',
+      superAdminOnly: false,
     },
     {
       id: 'drive',
       label: 'Arsip Google Drive',
       icon: <HardDrive className="w-4 h-4 text-blue-400" />,
       badge: isDriveConnected ? 'Aktif' : undefined,
+      superAdminOnly: false,
     },
     {
       id: 'siswa',
       label: 'Pengelolaan Siswa',
       icon: <Users className="w-4 h-4" />,
       badge: undefined,
+      superAdminOnly: true,
     },
     {
       id: 'kategori',
       label: 'Kategori & Jadwal Sesi',
       icon: <Clock className="w-4 h-4" />,
       badge: undefined,
+      superAdminOnly: false,
     },
     {
       id: 'notifikasi',
       label: 'Notifikasi Orang Tua',
       icon: <MessageSquare className="w-4 h-4 text-emerald-600" />,
       badge: totalAlpaToday > 0 ? `${totalAlpaToday} WA` : undefined,
+      superAdminOnly: false,
     },
     {
       id: 'sync',
       label: 'Sinkronisasi API Pusat',
       icon: <Server className="w-4 h-4" />,
       badge: undefined,
+      superAdminOnly: true,
     },
     {
       id: 'akses',
-      label: 'Kelola Akun Admin',
+      label: 'Pengaturan & Kelola Admin',
       icon: <ShieldCheck className="w-4 h-4" />,
-      badge: undefined,
+      badge: pendingUsersCount > 0 ? `${pendingUsersCount} ACC` : undefined,
+      superAdminOnly: true,
     },
-  ];
+  ].filter((item) => isSuperAdmin || (!item.superAdminOnly && allowedMenus.has(item.id)));
 
   return (
     <>
@@ -226,7 +262,9 @@ export function Sidebar({
             <div className="overflow-hidden">
               <p className="text-xs font-bold text-white truncate">{currentUser.name}</p>
               <p className="text-[10px] text-amber-400 font-medium capitalize truncate">
-                {currentUser.role.replace('_', ' ')}
+                {currentUser.role === 'walas'
+                  ? `Walas${currentUser.assignedClassId ? ` · Kelas ${currentUser.assignedClassId}` : ''}`
+                  : currentUser.role.replace('_', ' ')}
               </p>
             </div>
           </div>
